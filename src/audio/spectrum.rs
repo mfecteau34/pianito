@@ -133,7 +133,38 @@ impl PartialAnalyzer {
         let Some(spectrum) = self.magnitude_spectrum(samples) else {
             return Vec::new();
         };
-        self.locate_partials(&spectrum, f0, b, 1, self.max_partials)
+        self.locate_partials(&spectrum, f0, b, 1, self.max_partials, None)
+    }
+
+    /// Like [`analyze`](Self::analyze), but never reports a partial more than
+    /// `max_flat_cents` below its harmonic prediction `n * f0`.
+    ///
+    /// Stiffness only ever sharpens a string's partials, so a peak well flat
+    /// of `n * f0` belongs to another sound. The default search band reaches
+    /// ~0.42 * f0 below each prediction, wide enough to take in the key a
+    /// semitone down (-100 c). Profiling walks up chromatically, and the key
+    /// just confirmed is often still ringing, louder than the one just struck:
+    /// without this bound its partials get recorded as the new note's.
+    pub fn analyze_excluding_flat(
+        &self,
+        samples: &[f32],
+        f0: f32,
+        max_flat_cents: f32,
+    ) -> Vec<Partial> {
+        if f0 <= 0.0 {
+            return Vec::new();
+        }
+        let Some(spectrum) = self.magnitude_spectrum(samples) else {
+            return Vec::new();
+        };
+        self.locate_partials(
+            &spectrum,
+            f0,
+            0.0,
+            1,
+            self.max_partials,
+            Some(max_flat_cents),
+        )
     }
 
     /// Refine a coarse fundamental estimate to its sub-bin spectral peak.
@@ -187,6 +218,7 @@ impl PartialAnalyzer {
             coarse_b,
             BASS_MATCH_MIN_PARTIAL,
             BASS_MATCH_MAX_PARTIAL,
+            None,
         );
         if matched.len() < 2 {
             return None;
@@ -275,6 +307,7 @@ impl PartialAnalyzer {
         b: f32,
         lo_n: u16,
         hi_n: u16,
+        max_flat_cents: Option<f32>,
     ) -> Vec<Partial> {
         let MagnitudeSpectrum { mags, bin_hz, s1 } = spectrum;
         let bin_hz = *bin_hz;
@@ -295,7 +328,16 @@ impl PartialAnalyzer {
                 break;
             }
             let center = (predicted / bin_hz).round() as isize;
-            let low = (center - radius as isize).max(1) as usize;
+            let mut low = (center - radius as isize).max(1) as usize;
+            let mut bounded_below = false;
+            if let Some(cents) = max_flat_cents {
+                let floor_hz = nf * f0 * 2f32.powf(-cents / 1200.0);
+                let floor_bin = (floor_hz / bin_hz).ceil() as usize;
+                if floor_bin > low {
+                    low = floor_bin;
+                    bounded_below = true;
+                }
+            }
             let high = ((center + radius as isize) as usize).min(half.saturating_sub(2));
             if low >= high {
                 continue;
@@ -304,6 +346,11 @@ impl PartialAnalyzer {
             let peak_bin = (low..=high).max_by(|&a, &b| mags[a].total_cmp(&mags[b]));
             let Some(peak_bin) = peak_bin else { continue };
             if peak_bin == 0 || peak_bin + 1 >= half {
+                continue;
+            }
+            // Maximum on the raised lower edge, still rising below it: that's
+            // the skirt of a louder peak outside the band, not a partial.
+            if bounded_below && peak_bin == low && mags[peak_bin - 1] > mags[peak_bin] {
                 continue;
             }
 
@@ -566,6 +613,62 @@ mod tests {
 
     fn cents(measured: f32, reference: f32) -> f32 {
         1200.0 * (measured / reference).log2()
+    }
+
+    #[test]
+    fn test_excluding_flat_skips_a_louder_note_a_semitone_below() {
+        // The key a semitone down still ringing, louder than the note being
+        // analyzed: `analyze` takes its peaks, the bounded search does not.
+        let (prev, cur) = (440.0, 466.16);
+        let partials = [(1, 1.0), (2, 0.5), (3, 0.3)];
+        let ringing = TestAudioSource::inharmonic(prev, 0.0005, &partials, 0.3, SR);
+        let struck = TestAudioSource::inharmonic(cur, 0.0005, &partials, 0.3, SR);
+        let mix: Vec<f32> = ringing
+            .samples()
+            .iter()
+            .zip(struck.samples())
+            .map(|(a, b)| a + 0.4 * b)
+            .collect();
+        let a = PartialAnalyzer::new(SR);
+
+        let loose = a.analyze(&mix, cur);
+        let p1 = loose.iter().find(|p| p.n == 1).expect("partial 1");
+        assert!(
+            cents(p1.freq_hz, prev).abs() < 5.0,
+            "fixture: the unbounded search does pick the louder note"
+        );
+
+        let bounded = a.analyze_excluding_flat(&mix, cur, 50.0);
+        assert!(bounded.iter().any(|p| p.n == 1));
+        for p in &bounded {
+            let off = cents(p.freq_hz, f32::from(p.n) * cur);
+            assert!(off > -10.0 && off < 20.0, "partial {} at {off:.1} c", p.n);
+        }
+    }
+
+    #[test]
+    fn test_excluding_flat_does_not_report_a_neighbor_twice() {
+        // A deep bass note with no partial 6: the unbounded band for n = 6
+        // reaches down to partial 5's peak and reports it a second time.
+        let f0 = 27.5;
+        let src = TestAudioSource::inharmonic(
+            f0,
+            0.009,
+            &[(1, 0.05), (2, 1.0), (3, 0.9), (4, 0.7), (5, 0.5)],
+            0.3,
+            SR,
+        );
+        let a = PartialAnalyzer::new(SR);
+        let bounded = a.analyze_excluding_flat(src.samples(), f0, 50.0);
+        assert!(
+            bounded.iter().all(|p| p.n <= 5),
+            "no phantom partial: {bounded:?}"
+        );
+        // Everything it does report is what the unbounded search found too.
+        let loose = a.analyze(src.samples(), f0);
+        for p in &bounded {
+            assert!(loose.contains(p), "{p:?}");
+        }
     }
 
     fn inharmonic_freq(n: u16, f0: f32, b: f32) -> f32 {

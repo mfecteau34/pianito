@@ -325,6 +325,11 @@ impl App {
     /// the same reading rather than a rejected one.
     const PROFILING_CONFIDENCE_FLOOR: f32 = 0.6;
 
+    /// How far below `n * f0` a captured partial may sit. Stiffness only
+    /// sharpens partials and the reading is within a few cents, while the
+    /// previous key (often still ringing) sits 100 c below: half-way between.
+    const PROFILING_MAX_FLAT_CENTS: f32 = 50.0;
+
     /// How long the "confirm again" warning for an out-of-tolerance reading
     /// stays on the status line (issue #81). Long enough to read, short
     /// enough that it can't be mistaken for the state of a later note.
@@ -356,8 +361,14 @@ impl App {
             samples
         };
 
-        let partials = self.partial_analyzer.analyze(trimmed, freq);
-        profiling.set_current_partials(partials);
+        // Bounded below so a still-ringing previous key, a semitone down,
+        // can't pass for this note's partials.
+        let partials = self.partial_analyzer.analyze_excluding_flat(
+            trimmed,
+            freq,
+            Self::PROFILING_MAX_FLAT_CENTS,
+        );
+        profiling.set_current_partials(freq, partials);
     }
 
     /// Drain the pending beep request. Returns true at most once per lock:
@@ -1878,7 +1889,11 @@ mod tests {
 
         app.capture_profiling_partials(f0, 0.9, src.samples());
 
-        let expected = PartialAnalyzer::new(TEST_SAMPLE_RATE).analyze(src.samples(), f0);
+        let expected = PartialAnalyzer::new(TEST_SAMPLE_RATE).analyze_excluding_flat(
+            src.samples(),
+            f0,
+            App::PROFILING_MAX_FLAT_CENTS,
+        );
         assert!(!expected.is_empty(), "fixture must yield partials");
 
         let profiling = app.profiling.as_ref().unwrap();
@@ -1934,8 +1949,10 @@ mod tests {
         app.capture_profiling_partials(f0, 0.9, second.samples());
 
         let analyzer = PartialAnalyzer::new(TEST_SAMPLE_RATE);
-        let expected_first = analyzer.analyze(first.samples(), f0);
-        let expected_second = analyzer.analyze(second.samples(), f0);
+        let expected_first =
+            analyzer.analyze_excluding_flat(first.samples(), f0, App::PROFILING_MAX_FLAT_CENTS);
+        let expected_second =
+            analyzer.analyze_excluding_flat(second.samples(), f0, App::PROFILING_MAX_FLAT_CENTS);
         assert!(
             !expected_first.is_empty() && !expected_second.is_empty(),
             "fixtures must yield partials"
@@ -1976,10 +1993,51 @@ mod tests {
             "fixture must be long enough to actually exercise trimming"
         );
         let trimmed = &samples[samples.len() - want..];
-        let expected = PartialAnalyzer::new(TEST_SAMPLE_RATE).analyze(trimmed, f0);
+        let expected = PartialAnalyzer::new(TEST_SAMPLE_RATE).analyze_excluding_flat(
+            trimmed,
+            f0,
+            App::PROFILING_MAX_FLAT_CENTS,
+        );
 
         let profiling = app.profiling.as_ref().unwrap();
         assert_eq!(profiling.current_partials(), expected.as_slice());
+    }
+
+    #[test]
+    fn test_capture_profiling_partials_ignores_previous_note_still_ringing() {
+        // Profiling walks up chromatically, so when a key is struck the one
+        // just confirmed (a semitone below) is often still ringing, and
+        // louder. Its partials sit ~100 c flat of the new note's, inside the
+        // analyzer's +-0.42*f0 search band: they must not be recorded as the
+        // new note's.
+        let mut app = profiling_app();
+        let prev = 1046.50; // C6, still ringing
+        let cur = 1108.73; // C#6, just struck
+        app.profiling.as_mut().unwrap().set_target_freq(cur);
+        let partials = [(1, 1.0), (2, 0.5), (3, 0.3)];
+        let ringing = TestAudioSource::inharmonic(prev, 0.002, &partials, 0.3, TEST_SAMPLE_RATE);
+        let struck = TestAudioSource::inharmonic(cur, 0.002, &partials, 0.3, TEST_SAMPLE_RATE);
+        let mix: Vec<f32> = ringing
+            .samples()
+            .iter()
+            .zip(struck.samples())
+            .map(|(a, b)| a + 0.4 * b)
+            .collect();
+
+        app.capture_profiling_partials(cur, 0.9, &mix);
+
+        let captured = app.profiling.as_ref().unwrap().current_partials();
+        assert!(!captured.is_empty(), "the struck note's partials are there");
+        for p in captured {
+            let off = 1200.0 * (p.freq_hz / (f32::from(p.n) * cur)).log2();
+            assert!(
+                off > -50.0,
+                "partial {} at {:.1} Hz is {:.0} c flat: the previous note's",
+                p.n,
+                p.freq_hz,
+                off
+            );
+        }
     }
 
     // ---- Silence watchdog + multi-message status line (issue #34) --------
