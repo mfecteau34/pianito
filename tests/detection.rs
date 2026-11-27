@@ -10,23 +10,24 @@
 //! with a product that fails across roughly three octaves. This corpus makes
 //! those failures visible and pins them to a baseline:
 //!
-//! - **Reliable registers (C4–C6, C7–C8):** must lock the right note within 5
+//! - **Reliable registers (C3–B6, C7–C8):** must lock the right note within 5
 //!   cents. This is the regression guard — if either range ever drifts, CI
 //!   breaks. The treble half was promoted here by issue #14's spectral
 //!   refinement (see the note on [`RELIABLE_TREBLE`] for what "5 cents"
-//!   means once the corpus's own inharmonicity model is accounted for).
+//!   means once the corpus's own inharmonicity model is accounted for), and
+//!   C3–C4 / C6–B6 when that refinement was extended down to C3.
 //! - **Note-level lock (C2–C8):** must at least identify the correct note, even
 //!   where the cents accuracy is not yet tuner-grade.
 //! - **Bass f0 recovery (A0–B2, issue #15):** the weak/absent fundamental
 //!   defeats a time-domain estimator outright, so this band is scored via
 //!   guided mode's real call path (`detect_for_target`) rather than the blind
 //!   scan the rest of the corpus uses — see [`detect_lock_bass`] for why.
-//! - **Known-limitation keys:** a residual sliver of bass (C3–F#3) still
-//!   drags the plain YIN clamp sharp (> 5 cents). Asserted to *still fail* so
-//!   that when its own accuracy work lands the harness forces the baseline to
-//!   be promoted rather than letting the win go unnoticed. (The stiff treble
-//!   and the weak-fundamental deep bass that used to sit here have been
-//!   promoted by #14 and #15 respectively.)
+//!
+//! No known-limitation keys remain: the C3–F#3 bass residual, where stiff
+//! partials dragged the plain YIN clamp > 5 cents sharp, was promoted once
+//! spectral refinement covered every register YIN measures. (The stiff
+//! treble and the weak-fundamental deep bass before it were promoted by #14
+//! and #15.)
 
 mod fixtures;
 
@@ -50,14 +51,15 @@ const CENTS_TOLERANCE: f32 = 5.0;
 // ---- Baseline registers (MIDI), measured from the committed generator. ------
 //
 // Boundaries are chosen with margin, not fitted to the exact cents of edge
-// keys: the reliable band clears 5 cents by ~1 cent, the known-fail bands
-// exceed it by ~1–2 cents, so ordinary cross-platform float drift cannot flip a
-// verdict — only a real detector change can.
+// keys: the reliable bands clear 5 cents by more than 2.5 cents, so ordinary
+// cross-platform float drift cannot flip a verdict — only a real detector
+// change can.
 
-/// C4–C6: the detector's sweet spot. Must lock the right note within tolerance.
-const RELIABLE: RangeInclusive<u8> = 60..=84;
-/// C2–C8: the fundamental is present, so the correct *note* must be identified
-/// (cents may still be out of tolerance in the known-fail bands below).
+/// C3–B6: everything YIN measures with spectral refinement behind it. Must
+/// lock the right note within tolerance (the corpus reads +0.2 to +2.2 c here,
+/// its own stiff-string offset; see [`RELIABLE_TREBLE`]).
+const RELIABLE: RangeInclusive<u8> = 48..=95;
+/// C2–C8: the fundamental is present, so the correct *note* must be identified.
 const RIGHT_NOTE: RangeInclusive<u8> = 36..=108;
 /// A0–B2: weak/absent fundamental, previously unrecoverable by a time-domain
 /// estimator at all. Promoted by issue #15's partial-based f0 estimator,
@@ -68,10 +70,6 @@ const RIGHT_NOTE: RangeInclusive<u8> = 36..=108;
 /// knows the target here (this app has no free-listening mode), so blind
 /// detection could never observe the fix this band exists to pin.
 const BASS_PARTIAL_RECOVERED: RangeInclusive<u8> = 21..=47;
-/// C3–F#3: right note, but inharmonic partials still pull the plain YIN
-/// clamp > 5 cents sharp. Below issue #15's target register; a residual left
-/// for future work.
-const KNOWN_FAIL_BASS: RangeInclusive<u8> = 48..=54;
 /// C7–C8: promoted by issue #14's spectral refinement pass. Once YIN's
 /// coarse candidate (a ~41-to-165-cents/step integer-lag grid up here) is
 /// re-read from the FFT peak of the same window, the detector's reading of
@@ -246,8 +244,6 @@ impl KeyReport {
         let m = self.midi;
         if BASS_PARTIAL_RECOVERED.contains(&m) {
             "bass-recovered (#15)"
-        } else if KNOWN_FAIL_BASS.contains(&m) {
-            "bass-sharp (residual)"
         } else if RELIABLE.contains(&m) {
             "reliable"
         } else if RELIABLE_TREBLE.contains(&m) {
@@ -346,19 +342,6 @@ fn synthetic_corpus_matches_detection_baseline() {
             violations.push(format!(
                 "[regress] {} lost its bass f0 recovery (#15) — no longer locks \
                  within tolerance",
-                key_label(m)
-            ));
-        }
-
-        // Known-limitation keys must still fail: a pass means the detector
-        // improved and the baseline must be promoted. Only the C3–F#3 bass
-        // residual remains here — the stiff treble (#14) and the weak-
-        // fundamental deep bass (#15) have both been promoted into their
-        // reliable bands above.
-        if KNOWN_FAIL_BASS.contains(&m) && r.lock.passes(m) {
-            violations.push(format!(
-                "[promote] {} now locks within tolerance — the accuracy work for its \
-                 register has progressed; move it into the reliable baseline",
                 key_label(m)
             ));
         }
