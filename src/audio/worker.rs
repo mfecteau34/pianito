@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::pitch::PitchDetector;
 use super::smoothing::MedianFilter;
+use super::steady::SteadyReading;
 use super::traits::AudioSource;
 
 /// A pitch reading (or its absence) delivered from the worker thread to the
@@ -157,6 +158,9 @@ impl PitchWorker {
             let mut filter = MedianFilter::new(MedianFilter::DEFAULT_WINDOW);
             let mut gate = SilenceGate::new(SILENCE_TIMEOUT);
             let mut target: Option<f32> = None;
+            // Guided readings only: the steady layer needs the target.
+            let mut steady = SteadyReading::new(sample_rate);
+            let started = Instant::now();
 
             while running_thread.load(Ordering::Relaxed) {
                 if let Some(err) = source.take_stream_error() {
@@ -194,7 +198,16 @@ impl PitchWorker {
                 let now = Instant::now();
                 match detection {
                     Ok(pitch_result) => {
-                        let frequency = filter.push(pitch_result.frequency);
+                        let reading = match target {
+                            Some(t) => steady.push(
+                                now.duration_since(started),
+                                slice,
+                                pitch_result.frequency,
+                                t,
+                            ),
+                            None => pitch_result.frequency,
+                        };
+                        let frequency = filter.push(reading);
                         gate.observe_success(now);
                         let _ = result_tx.send(PitchUpdate::Detected {
                             frequency,
@@ -205,6 +218,7 @@ impl PitchWorker {
                     Err(_) => {
                         if gate.observe_failure(now) {
                             filter.clear();
+                            steady.reset();
                             let _ = result_tx.send(PitchUpdate::Silence);
                         }
                     }
