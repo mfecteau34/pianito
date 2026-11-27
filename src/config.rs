@@ -35,6 +35,39 @@ pub struct Args {
     /// How piano stretch is applied to tuning targets.
     #[arg(long, value_enum)]
     pub stretch: Option<StretchMode>,
+
+    /// Largest gap, in cents, between a reading and the current note's
+    /// target for the reading to count as that note (10-200). Anything
+    /// further is ignored: typically the previous key, still ringing right
+    /// after moving on. Raise it for a badly out-of-tune piano.
+    #[arg(
+        long,
+        value_name = "CENTS",
+        default_value_t = DEFAULT_MAX_DEVIATION_CENTS,
+        value_parser = parse_max_deviation
+    )]
+    pub max_deviation: f32,
+}
+
+/// Default for `--max-deviation`. Just after a confirm, the key that was
+/// just tuned is ~100 c from the next one's target and often still
+/// ringing: 80 c keeps it off the needle with margin, yet leaves room for a
+/// neglected piano (a spinet note was read +60.9 c off in issue #81, and an
+/// upright's A0 sat 56 c flat of equal temperament).
+pub const DEFAULT_MAX_DEVIATION_CENTS: f32 = 80.0;
+
+/// Parse and validate `--max-deviation`. Guided detection never looks
+/// further than 2 semitones from the target, so above 200 c the option
+/// would do nothing; below 10 c it would reject a note that is merely
+/// being tuned.
+fn parse_max_deviation(s: &str) -> Result<f32, String> {
+    let cents: f32 = s
+        .parse()
+        .map_err(|_| format!("'{}' is not a valid number", s))?;
+    if !(10.0..=200.0).contains(&cents) {
+        return Err("max deviation must be between 10 and 200 cents".to_string());
+    }
+    Ok(cents)
 }
 
 /// Subcommands.
@@ -175,6 +208,7 @@ impl Config {
             quick_mode: args.quick || self.default_mode == "quick",
             resume: args.resume,
             stretch: args.stretch.unwrap_or(self.stretch),
+            max_deviation: args.max_deviation,
         }
     }
 }
@@ -194,6 +228,9 @@ pub struct EffectiveConfig {
     pub resume: bool,
     /// How stretch is applied to tuning targets.
     pub stretch: StretchMode,
+    /// Readings further than this from the target, in cents, are ignored
+    /// (CLI only: `--max-deviation`).
+    pub max_deviation: f32,
 }
 
 #[cfg(test)]
@@ -228,6 +265,7 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
 
@@ -248,6 +286,7 @@ mod tests {
             a4: Some(442.0),
             beep: false,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
         assert_eq!(effective.a4, 442.0);
@@ -263,6 +302,7 @@ mod tests {
             a4: None,
             beep: true,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.beep);
@@ -278,6 +318,7 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.quick_mode);
@@ -296,6 +337,7 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.quick_mode);
@@ -311,6 +353,7 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.resume);
@@ -329,6 +372,7 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.beep); // Config beep is true
@@ -438,6 +482,7 @@ mod tests {
             a4,
             beep,
             stretch: None,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
         }
     }
 
@@ -559,5 +604,34 @@ mod tests {
         };
         let effective = config.merge_with_args(&args(None, false, false));
         assert_eq!(effective.stretch, StretchMode::Profile);
+    }
+}
+
+#[cfg(test)]
+mod max_deviation_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_eighty_cents() {
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        assert_eq!(args.max_deviation, DEFAULT_MAX_DEVIATION_CENTS);
+        let effective = Config::default().merge_with_args(&args);
+        assert_eq!(effective.max_deviation, 80.0);
+    }
+
+    #[test]
+    fn accepts_a_wider_window_for_an_out_of_tune_piano() {
+        let args = Args::try_parse_from(["pianito", "--max-deviation", "150"]).unwrap();
+        assert_eq!(args.max_deviation, 150.0);
+    }
+
+    #[test]
+    fn rejects_values_outside_ten_to_two_hundred() {
+        for bad in ["5", "250", "-60", "abc", "NaN"] {
+            assert!(
+                Args::try_parse_from(["pianito", "--max-deviation", bad]).is_err(),
+                "{bad} should be rejected"
+            );
+        }
     }
 }

@@ -67,6 +67,14 @@ pub struct App {
     configured_a4: f32,
     /// In-tune tolerance in cents (from CLI/config file).
     tolerance: f32,
+    /// Readings further than this from the target, in cents, are not the
+    /// note being tuned (`--max-deviation`): the previous key, still
+    /// ringing after a confirm or skip, sits ~100 c away and would pin the
+    /// needle in the red until it decays.
+    max_deviation: f32,
+    /// Since when confident readings have been landing beyond
+    /// `max_deviation` without one inside it (`None` while readings count).
+    out_of_range_since: Option<Instant>,
     /// Mode preselected in the menu (from CLI/config file); re-applied
     /// when the menu comes back after a completed session.
     default_mode: SelectedMode,
@@ -133,6 +141,8 @@ impl App {
             temperament: Temperament::new(),
             configured_a4: 440.0,
             tolerance: 5.0,
+            max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
+            out_of_range_since: None,
             default_mode: SelectedMode::default(),
             beep_enabled: false,
             beep_pending: false,
@@ -154,6 +164,7 @@ impl App {
         let mut app = Self::new();
         app.configured_a4 = config.a4;
         app.tolerance = config.tolerance;
+        app.max_deviation = config.max_deviation;
         app.beep_enabled = config.beep;
         app.default_mode = if config.quick_mode {
             SelectedMode::QuickTune
@@ -330,6 +341,37 @@ impl App {
     /// previous key (often still ringing) sits 100 c below: half-way between.
     const PROFILING_MAX_FLAT_CENTS: f32 = 50.0;
 
+    /// How long readings must keep landing beyond `max_deviation` before
+    /// the status line says why the needle shows nothing. Longer than a
+    /// confirm-to-next-strike gap, so the previous key's tail alone rarely
+    /// triggers it; short enough that a badly out-of-tune string isn't met
+    /// with an unexplained blank meter.
+    const OUT_OF_RANGE_HINT_AFTER: Duration = Duration::from_secs(2);
+
+    /// Track a confident reading `cents` from the target that fell beyond
+    /// `max_deviation` (`Some`), or one inside it (`None`), and show or
+    /// retract the out-of-range hint accordingly.
+    fn observe_range(&mut self, rejected_cents: Option<f32>, now: Instant) {
+        let Some(cents) = rejected_cents else {
+            self.out_of_range_since = None;
+            self.status.clear(StatusId::OutOfRange);
+            return;
+        };
+        let since = *self.out_of_range_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= Self::OUT_OF_RANGE_HINT_AFTER {
+            self.status.upsert(
+                StatusId::OutOfRange,
+                format!(
+                    "Hearing {:+.0} cents from target: ignored (beyond {:.0}; raise --max-deviation)",
+                    cents, self.max_deviation
+                ),
+                Severity::Info,
+                Some(Duration::from_secs(3)),
+                now,
+            );
+        }
+    }
+
     /// How long the "confirm again" warning for an out-of-tolerance reading
     /// stays on the status line (issue #81). Long enough to read, short
     /// enough that it can't be mistaken for the state of a later note.
@@ -348,6 +390,14 @@ impl App {
         let Some(profiling) = &mut self.profiling else {
             return;
         };
+        // Same gate as the reading itself: a still-ringing previous key's
+        // spectrum is not this note's.
+        let cents = self
+            .temperament
+            .cents_from_target(freq, profiling.target_freq());
+        if cents.abs() > self.max_deviation {
+            return;
+        }
 
         // Bass notes get the whole window; treble is trimmed to its shorter
         // register window (the same tiering `PitchDetector::detect_for_target`
@@ -753,25 +803,29 @@ impl App {
             }
             AppState::Profiling => {
                 if let Some(profiling) = &mut self.profiling {
-                    if confidence > 0.6 {
-                        // Use the screen's synced target so meter and info
-                        // panel agree
-                        let target = profiling.target_freq();
-                        let cents = self.temperament.cents_from_target(freq, target);
+                    // Use the screen's synced target so meter and info
+                    // panel agree
+                    let target = profiling.target_freq();
+                    let cents = self.temperament.cents_from_target(freq, target);
+                    if confidence > 0.6 && cents.abs() <= self.max_deviation {
                         profiling.update(freq, cents, confidence);
+                        self.observe_range(None, Instant::now());
                     } else {
                         profiling.clear();
+                        if confidence > 0.6 {
+                            self.observe_range(Some(cents), Instant::now());
+                        }
                     }
                 }
             }
             AppState::Tuning => {
                 if let Some(tuning) = &mut self.tuning {
-                    if confidence > 0.6 {
-                        let target = tuning.target_freq();
-                        let cents = match &self.flow {
-                            Some(flow) => flow.cents_from_target(freq, target),
-                            None => 0.0,
-                        };
+                    let target = tuning.target_freq();
+                    let cents = match &self.flow {
+                        Some(flow) => flow.cents_from_target(freq, target),
+                        None => 0.0,
+                    };
+                    if confidence > 0.6 && cents.abs() <= self.max_deviation {
                         tuning.update(freq, cents);
 
                         // Lock beep: fire once when the strike first enters
@@ -793,8 +847,12 @@ impl App {
                         if locked && self.beep_enabled {
                             self.beep_pending = true;
                         }
+                        self.observe_range(None, Instant::now());
                     } else {
                         tuning.clear();
+                        if confidence > 0.6 {
+                            self.observe_range(Some(cents), Instant::now());
+                        }
                     }
                 }
             }
@@ -804,6 +862,7 @@ impl App {
 
     /// Clear pitch detection (silence).
     pub fn clear_pitch(&mut self) {
+        self.out_of_range_since = None;
         // Silence between strikes re-arms the lock beep
         if let Some(flow) = &mut self.flow {
             flow.rearm_beep_latch();
@@ -1080,6 +1139,7 @@ mod tests {
             quick_mode: false,
             resume: false,
             stretch: StretchMode::Railsback,
+            max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
         }
     }
 
@@ -2125,5 +2185,78 @@ mod tests {
         }
         assert!(seen.contains("mic unplugged"));
         assert!(seen.contains("save failed"));
+    }
+    // --- --max-deviation: the previous key's tail is not this note ------
+
+    #[test]
+    fn test_reading_beyond_max_deviation_is_ignored_in_tuning() {
+        let mut app = live_tuning_app(5.0);
+        let target = app.current_target_freq().unwrap();
+        // The previous key, a semitone down, still ringing.
+        app.update_pitch(sharp(target, -100.0), 0.9);
+        assert!(
+            app.tuning
+                .as_ref()
+                .unwrap()
+                .last_confident_cents()
+                .is_none(),
+            "the previous key must not drive the needle"
+        );
+        // The new key's own strike counts as usual.
+        app.update_pitch(sharp(target, -30.0), 0.9);
+        let cents = app.tuning.as_ref().unwrap().cents();
+        assert!((cents + 30.0).abs() < 0.5, "got {cents}");
+    }
+
+    #[test]
+    fn test_wider_max_deviation_accepts_a_badly_out_of_tune_note() {
+        let config = EffectiveConfig {
+            max_deviation: 150.0,
+            ..test_config(440.0)
+        };
+        let mut app = App::with_config(&config);
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        let target = app.current_target_freq().unwrap();
+        app.update_pitch(sharp(target, -120.0), 0.9);
+        let cents = app.tuning.as_ref().unwrap().cents();
+        assert!((cents + 120.0).abs() < 0.5, "got {cents}");
+    }
+
+    #[test]
+    fn test_out_of_range_hint_appears_only_when_rejections_persist() {
+        let mut app = concert_app();
+        let t0 = Instant::now();
+        app.observe_range(Some(-100.0), t0);
+        app.observe_range(Some(-100.0), t0 + Duration::from_millis(500));
+        assert!(
+            app.status.text_for(StatusId::OutOfRange).is_none(),
+            "a short tail of the previous key is no reason to talk"
+        );
+        app.observe_range(Some(-100.0), t0 + Duration::from_millis(2100));
+        assert!(app.status.text_for(StatusId::OutOfRange).is_some());
+        // A reading inside the window retracts it at once.
+        app.observe_range(None, t0 + Duration::from_millis(2200));
+        assert!(app.status.text_for(StatusId::OutOfRange).is_none());
+    }
+
+    #[test]
+    fn test_profiling_ignores_and_skips_partials_beyond_max_deviation() {
+        let mut app = profiling_app();
+        let target = app.current_target_freq().unwrap();
+        let prev = sharp(target, -100.0);
+        app.update_pitch(prev, 0.9);
+        let samples = TestAudioSource::sine(prev, 0.4, TEST_SAMPLE_RATE)
+            .samples()
+            .to_vec();
+        app.capture_profiling_partials(prev, 0.9, &samples);
+        assert!(
+            app.profiling
+                .as_ref()
+                .unwrap()
+                .current_partials()
+                .is_empty(),
+            "the previous key's spectrum must not be captured"
+        );
     }
 }

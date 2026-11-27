@@ -26,6 +26,8 @@ pub enum StatusId {
     /// The last reading is outside tolerance and the next confirm press will
     /// save it (issue #81).
     OutOfTolerance,
+    /// Readings keep landing beyond `--max-deviation` and are ignored.
+    OutOfRange,
 }
 
 /// Display severity, driving status-line styling.

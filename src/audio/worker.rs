@@ -171,6 +171,12 @@ impl PitchWorker {
                 }
 
                 if let Some(new_target) = latest(&target_rx) {
+                    if new_target != target {
+                        // Moving to the next key: the previous key's readings
+                        // (often still ringing) must not be averaged into it.
+                        filter.clear();
+                        steady.reset();
+                    }
                     target = new_target;
                 }
 
