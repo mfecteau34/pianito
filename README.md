@@ -137,6 +137,25 @@ Flags:
   needle in the red. Raise it, up to 400, for strings more than 2 semitones
   off their targets; the search widens to match. If readings keep being
   ignored for 2 s, the status line says so.
+- `--target-curve <FILE>` tunes every key to a curve you supply, in place of
+  `--stretch` (in Concert Pitch and Profile sessions, and after profiling).
+  Use it to follow another tuner's computed targets or a technician's record.
+  One line per key: the key (MIDI number `21`-`108` or name `A0`, `C#4`,
+  `Bb3`) and its offset from equal temperament in cents:
+
+  ```
+  # my piano's targets
+  A0, -35
+  A4, 0
+  C8, 40
+  ```
+
+  Fields may be separated by a comma, semicolon, tab or spaces; with a
+  semicolon or tab, a decimal comma (`-1,5`) works, as spreadsheets export
+  it. A header line, blank lines and `#` comments are skipped; extra columns
+  are ignored. Keys left out are interpolated between their neighbours and
+  held flat past the ends. Values are used as given, so a non-zero A4 moves
+  A4 off `--a4`. A file that can't be read stops pianito before it starts.
 
 ### Keyboard controls
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::tuning::stretch::StretchMode;
+use crate::tuning::stretch::{StretchCurve, StretchMode};
 
 /// CLI Piano Tuner with guided coaching.
 #[derive(Parser, Debug)]
@@ -49,6 +49,12 @@ pub struct Args {
         value_parser = parse_max_deviation
     )]
     pub max_deviation: f32,
+
+    /// Tune to a target curve read from FILE instead of the stretch mode:
+    /// one `note, cents` line per key (cents from equal temperament; keys
+    /// left out are interpolated). See the README for the format.
+    #[arg(long, value_name = "FILE")]
+    pub target_curve: Option<PathBuf>,
 }
 
 /// Default for `--max-deviation`: the guided search's default reach
@@ -209,6 +215,8 @@ impl Config {
             resume: args.resume,
             stretch: args.stretch.unwrap_or(self.stretch),
             max_deviation: args.max_deviation,
+            target_curve_path: args.target_curve.clone(),
+            target_curve: None,
         }
     }
 }
@@ -231,6 +239,13 @@ pub struct EffectiveConfig {
     /// Readings further than this from the target, in cents, are ignored
     /// (CLI only: `--max-deviation`).
     pub max_deviation: f32,
+    /// `--target-curve` file, if given (CLI only). `main` loads it into
+    /// [`Self::target_curve`] before the TUI starts, so a bad file is
+    /// reported on the terminal instead of inside the interface.
+    pub target_curve_path: Option<PathBuf>,
+    /// The loaded `--target-curve`. When set, it replaces the curve the
+    /// stretch mode would give.
+    pub target_curve: Option<StretchCurve>,
 }
 
 #[cfg(test)]
@@ -266,6 +281,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
 
@@ -287,6 +303,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
         assert_eq!(effective.a4, 442.0);
@@ -303,6 +320,7 @@ mod tests {
             beep: true,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.beep);
@@ -319,6 +337,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.quick_mode);
@@ -338,6 +357,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.quick_mode);
@@ -354,6 +374,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.resume);
@@ -373,6 +394,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.beep); // Config beep is true
@@ -483,6 +505,7 @@ mod tests {
             beep,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve: None,
         }
     }
 

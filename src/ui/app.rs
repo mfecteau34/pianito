@@ -91,6 +91,9 @@ pub struct App {
     /// = pure equal temperament). Same role as `temperament`: pre-session
     /// copy, handed to the flow when the session starts.
     stretch: Option<StretchCurve>,
+    /// `--target-curve`: when set, `recompute_stretch` uses it in place of
+    /// whatever `stretch_mode` resolves to, profile or not.
+    custom_curve: Option<StretchCurve>,
     /// Multi-message status line (issue #34): audio warnings, save
     /// failures, resume notes, and the silence-watchdog hint each keep
     /// their own slot instead of one overwriting another.
@@ -148,6 +151,7 @@ impl App {
             beep_pending: false,
             stretch_mode: StretchMode::default(),
             stretch: Some(StretchCurve::railsback_default()),
+            custom_curve: None,
             status: StatusQueue::new(),
             watchdog: SilenceWatchdog::new(SilenceWatchdog::DEFAULT_TIMEOUT, Instant::now()),
             help: HelpOverlay::new(),
@@ -172,7 +176,21 @@ impl App {
             SelectedMode::ConcertPitch
         };
         app.mode_select.select(app.default_mode);
+        app.custom_curve = config.target_curve.clone();
         app.set_stretch_mode(config.stretch);
+        if let (Some(_), Some(path)) = (&app.custom_curve, &config.target_curve_path) {
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            app.status.upsert(
+                StatusId::TargetCurve,
+                format!("Targets from {} (stretch mode ignored)", name),
+                Severity::Info,
+                Some(Duration::from_secs(6)),
+                Instant::now(),
+            );
+        }
         app
     }
 
@@ -261,6 +279,10 @@ impl App {
     /// `with_session` resuming a profile-linked session) - moments
     /// `with_config`'s initial resolve couldn't have accounted for.
     fn recompute_stretch(&mut self) {
+        if let Some(curve) = &self.custom_curve {
+            self.stretch = Some(curve.clone());
+            return;
+        }
         self.stretch = self.stretch_mode.resolve(self.profile.as_ref());
     }
 
@@ -1140,6 +1162,8 @@ mod tests {
             resume: false,
             stretch: StretchMode::Railsback,
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
+            target_curve_path: None,
+            target_curve: None,
         }
     }
 
@@ -1430,6 +1454,37 @@ mod tests {
         };
         let app = App::with_config(&config);
         assert!(app.stretch.is_none());
+    }
+
+    #[test]
+    fn test_target_curve_sets_the_targets() {
+        let config = EffectiveConfig {
+            stretch: StretchMode::Railsback,
+            target_curve: Some(StretchCurve::from_table("A0,-35\nA4,0\nC8,40\n").unwrap()),
+            ..test_config(440.0)
+        };
+        let app = App::with_config(&config);
+        let cents = |midi: u8| {
+            1200.0 * (app.target_for_midi(midi) / app.temperament.frequency(midi)).log2()
+        };
+        assert!((cents(21) + 35.0).abs() < 0.01, "A0 at {} c", cents(21));
+        assert!(cents(69).abs() < 0.01);
+        assert!((cents(108) - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_target_curve_survives_a_loaded_profile() {
+        // Profile mode re-resolves the curve once profiling ends; the file
+        // given on the command line must still win.
+        let config = EffectiveConfig {
+            stretch: StretchMode::Profile,
+            target_curve: Some(StretchCurve::from_table("A0,-35\nC8,40\n").unwrap()),
+            ..test_config(440.0)
+        };
+        let mut app = App::with_config(&config);
+        app.profile = Some(PianoProfile::new());
+        app.recompute_stretch();
+        assert_eq!(app.stretch.as_ref().unwrap().offset_cents(21), -35.0);
     }
 
     #[test]
@@ -2213,6 +2268,8 @@ mod tests {
     fn test_wider_max_deviation_accepts_a_badly_out_of_tune_note() {
         let config = EffectiveConfig {
             max_deviation: 400.0,
+            target_curve_path: None,
+            target_curve: None,
             ..test_config(440.0)
         };
         let mut app = App::with_config(&config);

@@ -12,13 +12,17 @@ use pianito::audio::{
 use pianito::config::{Args, Command, Config};
 use pianito::tuning::notes::Note;
 use pianito::tuning::session::Session;
+use pianito::tuning::stretch::StretchCurve;
 use pianito::tuning::temperament::Temperament;
 use pianito::ui::{self, App};
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let config = Config::load();
-    let effective = config.merge_with_args(&args);
+    let mut effective = config.merge_with_args(&args);
+    if let Some(path) = &effective.target_curve_path {
+        effective.target_curve = Some(StretchCurve::from_file(path)?);
+    }
 
     match args.command {
         Some(Command::Analyze { file }) => analyze_file(&file, effective.a4)?,

@@ -28,6 +28,8 @@ pub enum StatusId {
     OutOfTolerance,
     /// Readings keep landing beyond `--max-deviation` and are ignored.
     OutOfRange,
+    /// Targets come from a `--target-curve` file.
+    TargetCurve,
 }
 
 /// Display severity, driving status-line styling.

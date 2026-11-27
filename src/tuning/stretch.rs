@@ -108,6 +108,73 @@ impl StretchCurve {
         Ok(Self::from_offsets(offsets))
     }
 
+    /// Load a target curve from a text file (CLI `--target-curve`); see
+    /// [`Self::from_table`] for the format.
+    pub fn from_file(path: &std::path::Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {}", path.display(), e))?;
+        Self::from_table(&text).map_err(|e| anyhow::anyhow!("{}: {}", path.display(), e))
+    }
+
+    /// Build a curve from a table of `note, cents` lines: the offset from
+    /// equal temperament each key should be tuned to, the same quantity
+    /// [`Self::offset_cents`] returns. Lets a curve from elsewhere (another
+    /// tuner's computed targets, a technician's record) drive the targets.
+    ///
+    /// - The note is a MIDI number (21-108) or a name (`A0`, `C#4`, `Bb3`).
+    /// - Fields are separated by a comma, semicolon, tab or spaces. With a
+    ///   semicolon or tab separator, a decimal comma is accepted (`-1,5`), as
+    ///   spreadsheets in many locales export it.
+    /// - Blank lines and `#` comments (at the start of a line, or after a
+    ///   space, so `C#4` is still a key) are skipped, as is a first line that
+    ///   doesn't parse (a header). Extra fields after the cents are ignored.
+    /// - Keys left out are linearly interpolated between their listed
+    ///   neighbours, and held flat beyond the first and last listed keys.
+    ///
+    /// The values are used as given: a non-zero A4 entry moves A4 off the
+    /// configured reference.
+    pub fn from_table(text: &str) -> anyhow::Result<Self> {
+        let mut points: Vec<(u8, f32)> = Vec::new();
+        let mut first_data_line = true;
+        for (i, raw) in text.lines().enumerate() {
+            let line = strip_comment(raw).trim();
+            if line.is_empty() {
+                continue;
+            }
+            match parse_curve_line(line) {
+                Ok(point) => {
+                    if points.iter().any(|&(m, _)| m == point.0) {
+                        anyhow::bail!("line {}: key listed twice", i + 1);
+                    }
+                    points.push(point);
+                }
+                Err(_) if first_data_line => {}
+                Err(e) => anyhow::bail!("line {}: {}", i + 1, e),
+            }
+            first_data_line = false;
+        }
+        if points.len() < 2 {
+            anyhow::bail!("a target curve needs at least two keys");
+        }
+        points.sort_by_key(|&(m, _)| m);
+
+        let mut offsets = [0.0_f32; 88];
+        for (i, offset) in offsets.iter_mut().enumerate() {
+            let midi = (i + 21) as u8;
+            let after = points.iter().position(|&(m, _)| m >= midi);
+            *offset = match after {
+                None => points[points.len() - 1].1,
+                Some(0) => points[0].1,
+                Some(j) => {
+                    let (m0, c0) = points[j - 1];
+                    let (m1, c1) = points[j];
+                    c0 + (c1 - c0) * f32::from(midi - m0) / f32::from(m1 - m0)
+                }
+            };
+        }
+        Ok(Self::from_offsets(offsets))
+    }
+
     /// Get the stretch offset in cents for a given MIDI note.
     /// Positive values = tune sharp, negative = tune flat.
     pub fn offset_cents(&self, midi_note: u8) -> f32 {
@@ -187,6 +254,90 @@ impl StretchCurve {
         let cents_offset = self.offset_cents(midi_note);
         base_frequency * 2.0_f32.powf(cents_offset / 1200.0)
     }
+}
+
+/// Most a target-curve entry may sit from equal temperament, in cents: two
+/// semitones, the guided search's own reach. Real curves stay within
+/// about +/-60 c; beyond this the entry is a typo or the wrong unit.
+const MAX_CURVE_CENTS: f32 = 200.0;
+
+/// `line` without its `#` comment. A comment starts a line or follows
+/// whitespace; a `#` inside a word is a sharp (`C#4`).
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return &line[..i];
+        }
+    }
+    line
+}
+
+/// Parse one `note, cents` line of a target-curve table.
+fn parse_curve_line(line: &str) -> anyhow::Result<(u8, f32)> {
+    let decimal_comma = line.contains(';') || line.contains('\t');
+    let fields: Vec<&str> = if decimal_comma {
+        line.split([';', '\t']).map(str::trim).collect()
+    } else if line.contains(',') {
+        line.split(',').map(str::trim).collect()
+    } else {
+        line.split_whitespace().collect()
+    };
+    let (Some(note), Some(cents)) = (fields.first(), fields.get(1)) else {
+        anyhow::bail!("expected a note and a cents value");
+    };
+    let midi = parse_curve_note(note)?;
+    let cents_text = if decimal_comma {
+        cents.replace(',', ".")
+    } else {
+        cents.to_string()
+    };
+    let cents: f32 = cents_text
+        .parse()
+        .map_err(|_| anyhow::anyhow!("'{}' is not a number of cents", cents))?;
+    if !cents.is_finite() || cents.abs() > MAX_CURVE_CENTS {
+        anyhow::bail!(
+            "{} c is more than {} c from equal temperament",
+            cents,
+            MAX_CURVE_CENTS
+        );
+    }
+    Ok((midi, cents))
+}
+
+/// A piano key as a MIDI number (21-108) or a name: letter, optional `#` or
+/// `b`, octave (`A0`, `C#4`, `Bb3`, `C8`).
+fn parse_curve_note(text: &str) -> anyhow::Result<u8> {
+    let midi: i32 = if let Ok(n) = text.parse::<i32>() {
+        n
+    } else {
+        let mut chars = text.chars();
+        let letter = chars.next().map(|c| c.to_ascii_uppercase());
+        let base = match letter {
+            Some('C') => 0,
+            Some('D') => 2,
+            Some('E') => 4,
+            Some('F') => 5,
+            Some('G') => 7,
+            Some('A') => 9,
+            Some('B') => 11,
+            _ => anyhow::bail!("'{}' is not a key", text),
+        };
+        let rest: String = chars.collect();
+        let (accidental, octave) = match rest.chars().next() {
+            Some('#') => (1, &rest[1..]),
+            Some('b') => (-1, &rest[1..]),
+            _ => (0, &rest[..]),
+        };
+        let octave: i32 = octave
+            .parse()
+            .map_err(|_| anyhow::anyhow!("'{}' is not a key", text))?;
+        12 * (octave + 1) + base + accidental
+    };
+    if !(21..=108).contains(&midi) {
+        anyhow::bail!("'{}' is outside the piano (A0-C8)", text);
+    }
+    Ok(midi as u8)
 }
 
 impl Default for StretchCurve {
@@ -504,6 +655,61 @@ mod tests {
                 "curve should rise across the keyboard: MIDI {midi} {current} < {prev}"
             );
             prev = current;
+        }
+    }
+
+    // --- target curve from a table (--target-curve) -----------------------
+
+    #[test]
+    fn table_reads_names_and_midi_numbers_and_interpolates() {
+        let curve = StretchCurve::from_table("A0, -30\n69, 0\nC8, 40\n").unwrap();
+        assert_eq!(curve.offset_cents(21), -30.0);
+        assert_eq!(curve.offset_cents(69), 0.0);
+        assert_eq!(curve.offset_cents(108), 40.0);
+        // Halfway between A0 (21) and A4 (69): MIDI 45.
+        assert!((curve.offset_cents(45) + 15.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn table_sharp_names_are_not_comments() {
+        let curve = StretchCurve::from_table("C#4, 3 # sharp key\nF#6\t12\n").unwrap();
+        assert_eq!(curve.offset_cents(61), 3.0);
+        assert_eq!(curve.offset_cents(90), 12.0);
+    }
+
+    #[test]
+    fn table_holds_flat_beyond_its_ends() {
+        let curve = StretchCurve::from_table("C2 -8\nC7 20").unwrap();
+        assert_eq!(curve.offset_cents(21), -8.0);
+        assert_eq!(curve.offset_cents(108), 20.0);
+    }
+
+    #[test]
+    fn table_accepts_a_header_comments_and_a_spreadsheet_export() {
+        let text = "# from PianoMeter\nMIDI;Note;Cible\n21;-35,5\nBb3;-1,25 # ok\n\nC8;34\n";
+        let curve = StretchCurve::from_table(text).unwrap();
+        assert_eq!(curve.offset_cents(21), -35.5);
+        assert_eq!(curve.offset_cents(58), -1.25);
+        assert_eq!(curve.offset_cents(108), 34.0);
+    }
+
+    #[test]
+    fn table_extra_columns_are_ignored() {
+        let curve = StretchCurve::from_table("midi,cents,note\n21,-30,A0\n108,40,C8\n").unwrap();
+        assert_eq!(curve.offset_cents(21), -30.0);
+    }
+
+    #[test]
+    fn table_rejects_bad_input() {
+        for (text, why) in [
+            ("A0,-30\n", "a single key"),
+            ("A0,-30\nA0,-20\n", "a key listed twice"),
+            ("A0,-30\nH4,0\n", "an unknown note after the header line"),
+            ("A0,-30\nC9,0\n", "a key above C8"),
+            ("A0,-30\nC4,250\n", "an implausible offset"),
+            ("A0,-30\nC4,abc\n", "a non-number"),
+        ] {
+            assert!(StretchCurve::from_table(text).is_err(), "accepted {why}");
         }
     }
 }
