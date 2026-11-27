@@ -14,7 +14,7 @@ pub use capture::{AudioOutput, CaptureError, MicCapture, MicReader};
 pub use pitch::{DetectError, PitchDetector, PitchResult};
 pub use reference::ReferenceTone;
 pub use smoothing::MedianFilter;
-pub use spectrum::{Partial, PartialAnalyzer};
+pub use spectrum::{BandPeak, Partial, PartialAnalyzer};
 pub use steady::SteadyReading;
 pub use traits::{AudioSink, AudioSource, TestAudioSink, TestAudioSource, WavAudioSource};
 pub use watchdog::{has_signal, SilenceWatchdog};

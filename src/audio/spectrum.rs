@@ -60,6 +60,21 @@ pub struct BassF0Estimate {
     pub partials_matched: u16,
 }
 
+/// The strongest spectral peak inside a guided band, with two measures of
+/// how much it stands out (see [`PartialAnalyzer::peak_in_band`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandPeak {
+    /// Sub-bin peak frequency, in Hz.
+    pub frequency: f32,
+    /// Peak magnitude over the band's median magnitude (the main lobe left
+    /// out): how far the peak rises above the local noise floor.
+    pub prominence: f32,
+    /// Peak magnitude over the strongest magnitude elsewhere in the spectrum,
+    /// from a quarter of the target up. Below 1 when something outside the
+    /// band, such as a lower note's own partials, is louder.
+    pub dominance: f32,
+}
+
 /// FFT partial analyzer with a reusable, size-caching FFT planner.
 ///
 /// Cheap to keep around and call repeatedly; the planner caches its plans per
@@ -277,6 +292,64 @@ impl PartialAnalyzer {
             inharmonicity_b: b_fit,
             confidence,
             partials_matched: matched.len() as u16,
+        })
+    }
+
+    /// Strongest spectral peak within `band_cents` of `target_hz`.
+    ///
+    /// For the top of the keyboard, where a period spans only 10-20 samples
+    /// and YIN's integer lags are too coarse to keep a decaying note above its
+    /// confidence floor (see `PitchDetector::detect_top_spectral`). Returns
+    /// `None` when the band's maximum sits on its edge (the skirt of a peak
+    /// outside it), when the band is too narrow to estimate a floor, or on a
+    /// degenerate window.
+    pub fn peak_in_band(
+        &self,
+        samples: &[f32],
+        target_hz: f32,
+        band_cents: f32,
+    ) -> Option<BandPeak> {
+        if target_hz <= 0.0 {
+            return None;
+        }
+        let spectrum = self.magnitude_spectrum(samples)?;
+        let MagnitudeSpectrum { mags, bin_hz, .. } = &spectrum;
+        let edge = 2f32.powf(band_cents / 1200.0);
+        let lo = ((target_hz / edge) / bin_hz).floor().max(1.0) as usize;
+        let hi = (((target_hz * edge) / bin_hz).ceil() as usize).min(mags.len().saturating_sub(2));
+        if hi <= lo + 2 {
+            return None;
+        }
+        let peak = (lo..=hi).max_by(|&a, &b| mags[a].total_cmp(&mags[b]))?;
+        if peak <= lo || peak >= hi {
+            return None;
+        }
+
+        // Leave the Hann main lobe (+/-2 bins of the unpadded window) out of
+        // the floor estimate.
+        let lobe =
+            (2.0 * fft_size_for(samples.len()) as f32 / samples.len() as f32).ceil() as usize + 1;
+        let mut rest: Vec<f32> = (lo..=hi)
+            .filter(|&k| k + lobe < peak || k > peak + lobe)
+            .map(|k| mags[k])
+            .collect();
+        if rest.len() < 4 {
+            return None;
+        }
+        rest.sort_by(f32::total_cmp);
+        let floor = rest[rest.len() / 2].max(f32::MIN_POSITIVE);
+
+        let from = ((target_hz / 4.0) / bin_hz) as usize;
+        let elsewhere = (from..mags.len())
+            .filter(|&k| k < lo || k > hi)
+            .map(|k| mags[k])
+            .fold(f32::MIN_POSITIVE, f32::max);
+
+        let (delta, peak_mag) = parabolic_peak(mags[peak - 1], mags[peak], mags[peak + 1]);
+        Some(BandPeak {
+            frequency: (peak as f32 + delta) * bin_hz,
+            prominence: peak_mag / floor,
+            dominance: mags[peak] / elsewhere,
         })
     }
 
@@ -1091,5 +1164,38 @@ mod tests {
         assert!(a.estimate_bass_f0(&[], 30.0).is_none());
         assert!(a.estimate_bass_f0(&[0.0; 4096], 0.0).is_none());
         assert!(a.estimate_bass_f0(&[0.0; 4096], -10.0).is_none());
+    }
+
+    #[test]
+    fn peak_in_band_finds_a_sharp_top_note_precisely() {
+        let sr = 48_000;
+        let analyzer = PartialAnalyzer::new(sr);
+        let target = 3520.0;
+        let f = target * 2f32.powf(40.0 / 1200.0);
+        let x: Vec<f32> = (0..2880)
+            .map(|i| (std::f32::consts::TAU * f * i as f32 / sr as f32).sin())
+            .collect();
+        let p = analyzer.peak_in_band(&x, target, 200.0).expect("peak");
+        assert!(
+            (1200.0 * (p.frequency / f).log2()).abs() < 0.5,
+            "{} vs {f}",
+            p.frequency
+        );
+        assert!(p.prominence > 100.0, "prominence {}", p.prominence);
+        assert!(p.dominance > 1.0, "dominance {}", p.dominance);
+    }
+
+    #[test]
+    fn peak_in_band_rejects_a_neighbours_skirt_on_the_edge() {
+        // A tone 3 semitones above the target only reaches the band's upper
+        // edge with its skirt: no interior maximum, no reading.
+        let sr = 48_000;
+        let analyzer = PartialAnalyzer::new(sr);
+        let target = 3520.0;
+        let f = target * 2f32.powf(300.0 / 1200.0);
+        let x: Vec<f32> = (0..2880)
+            .map(|i| (std::f32::consts::TAU * f * i as f32 / sr as f32).sin())
+            .collect();
+        assert!(analyzer.peak_in_band(&x, target, 200.0).is_none());
     }
 }

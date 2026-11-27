@@ -100,6 +100,32 @@ impl PitchDetector {
     /// note or a stray hum peak.
     const REFINE_MAX_SHIFT_CENTS: f32 = 50.0;
 
+    /// From this target up (C7; the floor sits a quarter tone under C7 at
+    /// A4 = 440, so A4 calibration drift never moves C7 across it), guided mode
+    /// reads the band's spectral peak directly instead of running YIN first
+    /// ([`Self::detect_top_spectral`]). A C8 period is ~11 samples at 48 kHz
+    /// (~10.5 at 44.1 kHz), so YIN chooses among three integer lags in the
+    /// band, and its dip stays shallow on a non-integer period: on real
+    /// strikes it fell below the confidence floor within ~0.2 s, while the
+    /// note was still 20 dB over the room. Single strings (upright, mutes)
+    /// went from 0 frames read to 23-139 of 241 at G#7, B7 and C8; an open
+    /// unison C8 from 32 to 124 of 310. Below C7, YIN already reads nearly
+    /// every frame.
+    const TOP_SPECTRAL_FLOOR_HZ: f32 = 2033.42;
+
+    /// Least [`BandPeak::prominence`](super::spectrum::BandPeak::prominence) for a top-register reading. The room
+    /// alone (silence takes, two sessions, targets C7-C8) gave 2-4.5; real
+    /// strikes 8-30 while audible. At 8, none of those silence frames read.
+    const TOP_MIN_PROMINENCE: f32 = 8.0;
+
+    /// Least [`BandPeak::dominance`](super::spectrum::BandPeak::dominance) for a top-register reading. Without it,
+    /// any lower note's upper partial in the band read as the target: on a
+    /// live take of G2-E7 with targets C7-C8, a third of the frames. At 0.5
+    /// the spectral path's false readings there (678) were fewer than YIN's
+    /// (771). Not higher: hammer and action noise in the 1-3 kHz range can
+    /// match a quiet top note's own peak.
+    const TOP_MIN_DOMINANCE: f32 = 0.5;
+
     /// Create a new pitch detector.
     pub fn new(sample_rate: u32) -> Self {
         Self {
@@ -237,6 +263,10 @@ impl PitchDetector {
 
         if target_hz < Self::BASS_PARTIAL_MAX_TARGET_HZ {
             return self.detect_bass_via_partials(samples, target_hz);
+        }
+
+        if target_hz >= Self::TOP_SPECTRAL_FLOOR_HZ {
+            return self.detect_top_spectral(samples, target_hz);
         }
 
         // Window by register: keep only the most recent slice (freshest audio
@@ -613,6 +643,40 @@ impl PitchDetector {
         } else {
             coarse_hz
         }
+    }
+
+    /// Guided reading for the top of the keyboard
+    /// ([`Self::TOP_SPECTRAL_FLOOR_HZ`] and up): the band's spectral peak,
+    /// accepted when it rises over the band's noise floor
+    /// ([`Self::TOP_MIN_PROMINENCE`]) and is not outweighed by something
+    /// outside the band ([`Self::TOP_MIN_DOMINANCE`]). The octave-below guard
+    /// still applies. Confidence is `1 - 1 / prominence`, at least 0.875.
+    fn detect_top_spectral(
+        &self,
+        samples: &[f32],
+        target_hz: f32,
+    ) -> Result<PitchResult, DetectError> {
+        let want = (self.sample_rate as f64 * Self::window_for_target(target_hz).as_secs_f64())
+            .round() as usize;
+        let samples = if samples.len() > want {
+            &samples[samples.len() - want..]
+        } else {
+            samples
+        };
+        let peak = self
+            .partials
+            .peak_in_band(samples, target_hz, self.target_band_cents)
+            .ok_or(DetectError::NoPitch)?;
+        if peak.prominence < Self::TOP_MIN_PROMINENCE || peak.dominance < Self::TOP_MIN_DOMINANCE {
+            return Err(DetectError::NoPitch);
+        }
+        if self.octave_below_wins(samples, peak.frequency) {
+            return Err(DetectError::NoPitch);
+        }
+        Ok(PitchResult {
+            frequency: peak.frequency,
+            confidence: 1.0 - 1.0 / peak.prominence,
+        })
     }
 
     /// Decide whether an in-band `detect_for_target` reading is actually the
@@ -1432,5 +1496,106 @@ mod target_band_tests {
                 .target_band_cents,
             400.0
         );
+    }
+}
+
+#[cfg(test)]
+mod top_spectral_tests {
+    use super::*;
+
+    const SR: u32 = 48_000;
+    const C8: f32 = 4186.009;
+
+    /// Deterministic white noise in [-1, 1] (xorshift), so tests don't depend
+    /// on a random crate.
+    fn noise(n: usize, amp: f32) -> Vec<f32> {
+        let mut x: u32 = 0x9E37_79B9;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                amp * (x as f32 / u32::MAX as f32 * 2.0 - 1.0)
+            })
+            .collect()
+    }
+
+    /// 400 ms of a string at `f0`: partials 1..=`partials` with 1/n
+    /// amplitudes, scaled by `amp`.
+    fn string(f0: f32, partials: u32, amp: f32) -> Vec<f32> {
+        let n = (0.4 * SR as f32) as usize;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / SR as f32;
+                amp * (1..=partials)
+                    .map(|k| (std::f32::consts::TAU * k as f32 * f0 * t).sin() / k as f32)
+                    .sum::<f32>()
+            })
+            .collect()
+    }
+
+    fn cents(f: f32, target: f32) -> f32 {
+        1200.0 * (f / target).log2()
+    }
+
+    #[test]
+    fn reads_a_quiet_c8_fifty_cents_sharp() {
+        // A real top-octave string sits tens of cents sharp, and a period is
+        // ~11 samples here. Broadband noise over the whole spectrum, the note
+        // still far above it in its own band: YIN's dip over three in-band
+        // lags no longer reaches its floor (NoPitch before this path), the
+        // spectral peak does. Real strikes fail YIN sooner (decay, unisons).
+        let det = PitchDetector::new(SR);
+        let f0 = C8 * 2f32.powf(50.0 / 1200.0);
+        let tone = string(f0, 2, 0.005);
+        let x: Vec<f32> = tone
+            .iter()
+            .zip(noise(tone.len(), 0.01))
+            .map(|(a, b)| a + b)
+            .collect();
+        let p = det.detect_for_target(&x, C8).expect("top note should read");
+        assert!(
+            (cents(p.frequency, C8) - 50.0).abs() < 0.5,
+            "read {}",
+            cents(p.frequency, C8)
+        );
+        assert!(
+            p.confidence > 0.6,
+            "confidence {} under the app gate",
+            p.confidence
+        );
+    }
+
+    #[test]
+    fn room_noise_alone_reads_nothing() {
+        let det = PitchDetector::new(SR);
+        let x = noise((0.4 * SR as f32) as usize, 0.01);
+        for target in [2093.005, 3520.0, C8] {
+            assert!(
+                det.detect_for_target(&x, target).is_err(),
+                "noise read at {target} Hz"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lower_notes_partial_in_the_band_is_not_the_target() {
+        // D5's 7th partial (4109 Hz) sits 32 c under C8, inside the band, but
+        // D5's own lower partials are far louder.
+        let det = PitchDetector::new(SR);
+        let x = string(587.33, 8, 0.3);
+        assert!(det.detect_for_target(&x, C8).is_err());
+    }
+
+    #[test]
+    fn below_c7_guided_reading_is_unchanged() {
+        // B6 still goes through YIN + refinement and reads the string.
+        let det = PitchDetector::new(SR);
+        let b6 = 1975.533;
+        let f0 = b6 * 2f32.powf(20.0 / 1200.0);
+        let p = det
+            .detect_for_target(&string(f0, 3, 0.3), b6)
+            .expect("B6 should read");
+        assert!((cents(p.frequency, b6) - 20.0).abs() < 1.0);
     }
 }
