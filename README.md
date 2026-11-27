@@ -129,12 +129,14 @@ Flags:
   pure equal temperament, the built-in Railsback curve (the default), or the
   per-piano curve measured in Profile mode. `profile` falls back to Railsback
   until a profile is loaded.
-- `--max-deviation <CENTS>` (default 80, range 10-200) ignores readings
+- `--max-deviation <CENTS>` (default 200, range 10-400) ignores readings
   further than this from the current note's target, in Tuning and Profile.
-  After you press Space, the key you just tuned often keeps ringing about
-  100 cents from the next target; without this it would hold the needle in
-  the red until it dies away. Raise it for a badly out-of-tune piano: if
-  readings keep being ignored for 2 s, the status line says so.
+  200 is how far guided detection searches anyway, so the default changes
+  nothing. Lower it (80 works well) if the key you just tuned, still ringing
+  about 100 cents from the next target after you press Space, holds the
+  needle in the red. Raise it, up to 400, for strings more than 2 semitones
+  off their targets; the search widens to match. If readings keep being
+  ignored for 2 s, the status line says so.
 
 ### Keyboard controls
 

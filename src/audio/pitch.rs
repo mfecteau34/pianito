@@ -45,6 +45,9 @@ pub struct PitchDetector {
     // only ever needs the fundamental (`with_max_partials(1)`), where the bass
     // path wants partials 2-6.
     partials: PartialAnalyzer,
+    /// Half-width of the guided search band, in cents (see
+    /// [`Self::with_target_band_cents`]).
+    target_band_cents: f32,
     // NOTE: owned (not constructed per call) so the guided bass path (issue
     // #15) reuses the FFT planner's cached plans across strikes instead of
     // replanning on every frame.
@@ -109,7 +112,29 @@ impl PitchDetector {
             partials: PartialAnalyzer::new(sample_rate).with_max_partials(1),
             // Issue #15's fit only ever uses partials 2-6.
             partial_analyzer: PartialAnalyzer::new(sample_rate).with_max_partials(6),
+            target_band_cents: Self::DEFAULT_TARGET_BAND_CENTS,
         }
+    }
+
+    /// Default half-width of the guided search band: 2 semitones.
+    pub const DEFAULT_TARGET_BAND_CENTS: f32 = 200.0;
+
+    /// Widest guided search band accepted (4 semitones).
+    pub const MAX_TARGET_BAND_CENTS: f32 = 400.0;
+
+    /// Widen the guided search band beyond its default 2 semitones, for a
+    /// piano whose strings sit further than that from their targets
+    /// (`--max-deviation` above 200). Clamped to
+    /// [`DEFAULT_TARGET_BAND_CENTS`](Self::DEFAULT_TARGET_BAND_CENTS)..=
+    /// [`MAX_TARGET_BAND_CENTS`](Self::MAX_TARGET_BAND_CENTS): narrowing it
+    /// would not keep a louder neighbour out, only make the search settle on
+    /// that neighbour's shoulder at the band edge. Wider bands hold more
+    /// neighbouring notes (a major third at 400 c), so keep it as narrow as
+    /// the piano allows.
+    pub fn with_target_band_cents(mut self, cents: f32) -> Self {
+        self.target_band_cents =
+            cents.clamp(Self::DEFAULT_TARGET_BAND_CENTS, Self::MAX_TARGET_BAND_CENTS);
+        self
     }
 
     /// Set the confidence threshold for detection.
@@ -137,11 +162,10 @@ impl PitchDetector {
         (sample_rate as f64 * Self::MAX_WINDOW.as_secs_f64()).round() as usize
     }
 
-    /// Half-width of the guided search band, in semitones either side of the
-    /// target. The tuner is at most this far off when a string is struck; a
-    /// candidate outside the band is a wrong note, an octave partial, or room
-    /// tone — not the note being tuned.
-    const TARGET_BAND_SEMITONES: f32 = 2.0;
+    // The guided search band (default +/-2 semitones, see
+    // DEFAULT_TARGET_BAND_CENTS): the tuner is at most this far off when a
+    // string is struck; a candidate outside the band is a wrong note, an
+    // octave partial, or room tone - not the note being tuned.
 
     /// Confidence floor for accepting the deepest in-band dip. Because the
     /// clamp removes octave/sub-harmonic ambiguity, the deepest dip inside the
@@ -230,7 +254,7 @@ impl PitchDetector {
         }
 
         // Clamp the tau range to +/-2 semitones of the target.
-        let edge = 2.0f32.powf(Self::TARGET_BAND_SEMITONES / 12.0);
+        let edge = 2.0f32.powf(self.target_band_cents / 1200.0);
         let f_high = target_hz * edge;
         let f_low = target_hz / edge;
         let tau_min = ((self.sample_rate as f32 / f_high) as usize).max(1);
@@ -318,7 +342,11 @@ impl PitchDetector {
             samples
         };
 
-        match self.partial_analyzer.estimate_bass_f0(window, target_hz) {
+        match self.partial_analyzer.estimate_bass_f0_within(
+            window,
+            target_hz,
+            self.target_band_cents,
+        ) {
             Some(estimate) if estimate.confidence >= Self::BASS_MIN_CONFIDENCE => Ok(PitchResult {
                 frequency: estimate.frequency,
                 confidence: estimate.confidence,
@@ -1341,5 +1369,68 @@ mod tests {
                 relative_error * 100.0
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod target_band_tests {
+    use super::*;
+
+    const SR: u32 = 48_000;
+
+    /// A string sitting `cents` from `target`: partials 1-6, 1/n amplitudes.
+    fn string(target: f32, cents: f32) -> Vec<f32> {
+        let f0 = target * 2f32.powf(cents / 1200.0);
+        let n = (0.4 * SR as f32) as usize;
+        (0..n)
+            .map(|i| {
+                let t = i as f32 / SR as f32;
+                (1..=6)
+                    .map(|k| (std::f32::consts::TAU * k as f32 * f0 * t).sin() / k as f32)
+                    .sum::<f32>()
+            })
+            .collect()
+    }
+
+    fn reads(det: &PitchDetector, target: f32, cents: f32) -> Option<f32> {
+        det.detect_for_target(&string(target, cents), target)
+            .ok()
+            .map(|p| 1200.0 * (p.frequency / target).log2())
+    }
+
+    #[test]
+    fn default_band_misses_a_string_three_semitones_off() {
+        let det = PitchDetector::new(SR);
+        for target in [440.0, 98.0] {
+            if let Some(c) = reads(&det, target, -300.0) {
+                assert!(c.abs() <= 220.0, "{target} Hz: read {c} c outside the band");
+            }
+        }
+    }
+
+    #[test]
+    fn widened_band_reads_a_string_three_semitones_off() {
+        let det = PitchDetector::new(SR).with_target_band_cents(400.0);
+        for target in [440.0, 98.0] {
+            let c = reads(&det, target, -300.0).expect("must read the string");
+            assert!((c + 300.0).abs() < 3.0, "{target} Hz: read {c} c");
+        }
+    }
+
+    #[test]
+    fn band_is_clamped_to_two_to_four_semitones() {
+        let sr = 44_100;
+        assert_eq!(
+            PitchDetector::new(sr)
+                .with_target_band_cents(50.0)
+                .target_band_cents,
+            200.0
+        );
+        assert_eq!(
+            PitchDetector::new(sr)
+                .with_target_band_cents(900.0)
+                .target_band_cents,
+            400.0
+        );
     }
 }

@@ -280,7 +280,8 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
     // Mic read + YIN move off this thread (issue #28): `PitchWorker` runs
     // them on its own dedicated thread and delivers results over a channel,
     // so this loop's render cadence no longer waits on detection.
-    let worker = PitchWorker::spawn(mic.reader());
+    // `--max-deviation` above 200 c widens the guided search to match.
+    let worker = PitchWorker::spawn_with_band(mic.reader(), config.max_deviation);
 
     let result = 'tick: loop {
         let now = Instant::now();

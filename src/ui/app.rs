@@ -2191,6 +2191,7 @@ mod tests {
     #[test]
     fn test_reading_beyond_max_deviation_is_ignored_in_tuning() {
         let mut app = live_tuning_app(5.0);
+        app.max_deviation = 80.0; // --max-deviation 80
         let target = app.current_target_freq().unwrap();
         // The previous key, a semitone down, still ringing.
         app.update_pitch(sharp(target, -100.0), 0.9);
@@ -2211,21 +2212,22 @@ mod tests {
     #[test]
     fn test_wider_max_deviation_accepts_a_badly_out_of_tune_note() {
         let config = EffectiveConfig {
-            max_deviation: 150.0,
+            max_deviation: 400.0,
             ..test_config(440.0)
         };
         let mut app = App::with_config(&config);
         app.mode_select.select(SelectedMode::ConcertPitch);
         app.start_session();
         let target = app.current_target_freq().unwrap();
-        app.update_pitch(sharp(target, -120.0), 0.9);
+        app.update_pitch(sharp(target, -320.0), 0.9);
         let cents = app.tuning.as_ref().unwrap().cents();
-        assert!((cents + 120.0).abs() < 0.5, "got {cents}");
+        assert!((cents + 320.0).abs() < 0.5, "got {cents}");
     }
 
     #[test]
     fn test_out_of_range_hint_appears_only_when_rejections_persist() {
         let mut app = concert_app();
+        app.max_deviation = 80.0;
         let t0 = Instant::now();
         app.observe_range(Some(-100.0), t0);
         app.observe_range(Some(-100.0), t0 + Duration::from_millis(500));
@@ -2243,6 +2245,7 @@ mod tests {
     #[test]
     fn test_profiling_ignores_and_skips_partials_beyond_max_deviation() {
         let mut app = profiling_app();
+        app.max_deviation = 80.0;
         let target = app.current_target_freq().unwrap();
         let prev = sharp(target, -100.0);
         app.update_pitch(prev, 0.9);

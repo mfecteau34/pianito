@@ -37,9 +37,11 @@ pub struct Args {
     pub stretch: Option<StretchMode>,
 
     /// Largest gap, in cents, between a reading and the current note's
-    /// target for the reading to count as that note (10-200). Anything
-    /// further is ignored: typically the previous key, still ringing right
-    /// after moving on. Raise it for a badly out-of-tune piano.
+    /// target for the reading to count as that note (10-400). The default,
+    /// 200, is the guided search's own reach. Lower it (e.g. 80) to keep the
+    /// previous key, still ringing after you move on, off the needle; raise
+    /// it, up to 400, for a piano whose strings sit further than 2 semitones
+    /// from their targets.
     #[arg(
         long,
         value_name = "CENTS",
@@ -49,23 +51,21 @@ pub struct Args {
     pub max_deviation: f32,
 }
 
-/// Default for `--max-deviation`. Just after a confirm, the key that was
-/// just tuned is ~100 c from the next one's target and often still
-/// ringing: 80 c keeps it off the needle with margin, yet leaves room for a
-/// neglected piano (a spinet note was read +60.9 c off in issue #81, and an
-/// upright's A0 sat 56 c flat of equal temperament).
-pub const DEFAULT_MAX_DEVIATION_CENTS: f32 = 80.0;
+/// Default for `--max-deviation`: the guided search's default reach
+/// (`PitchDetector::DEFAULT_TARGET_BAND_CENTS`), so by default nothing it
+/// finds is dropped and behaviour matches the plain guided detector.
+pub const DEFAULT_MAX_DEVIATION_CENTS: f32 = 200.0;
 
-/// Parse and validate `--max-deviation`. Guided detection never looks
-/// further than 2 semitones from the target, so above 200 c the option
-/// would do nothing; below 10 c it would reject a note that is merely
-/// being tuned.
+/// Parse and validate `--max-deviation`. Above 200 c the guided search
+/// widens to match, up to 400 c (4 semitones: wider would hold too many
+/// other notes to tell which one is being tuned); below 10 c it would
+/// reject a note that is merely being tuned.
 fn parse_max_deviation(s: &str) -> Result<f32, String> {
     let cents: f32 = s
         .parse()
         .map_err(|_| format!("'{}' is not a valid number", s))?;
-    if !(10.0..=200.0).contains(&cents) {
-        return Err("max deviation must be between 10 and 200 cents".to_string());
+    if !(10.0..=400.0).contains(&cents) {
+        return Err("max deviation must be between 10 and 400 cents".to_string());
     }
     Ok(cents)
 }
@@ -612,22 +612,24 @@ mod max_deviation_tests {
     use super::*;
 
     #[test]
-    fn defaults_to_eighty_cents() {
+    fn defaults_to_the_guided_search_reach() {
         let args = Args::try_parse_from(["pianito"]).unwrap();
         assert_eq!(args.max_deviation, DEFAULT_MAX_DEVIATION_CENTS);
         let effective = Config::default().merge_with_args(&args);
-        assert_eq!(effective.max_deviation, 80.0);
+        assert_eq!(effective.max_deviation, 200.0);
     }
 
     #[test]
     fn accepts_a_wider_window_for_an_out_of_tune_piano() {
-        let args = Args::try_parse_from(["pianito", "--max-deviation", "150"]).unwrap();
-        assert_eq!(args.max_deviation, 150.0);
+        let args = Args::try_parse_from(["pianito", "--max-deviation", "400"]).unwrap();
+        assert_eq!(args.max_deviation, 400.0);
+        let args = Args::try_parse_from(["pianito", "--max-deviation", "80"]).unwrap();
+        assert_eq!(args.max_deviation, 80.0);
     }
 
     #[test]
-    fn rejects_values_outside_ten_to_two_hundred() {
-        for bad in ["5", "250", "-60", "abc", "NaN"] {
+    fn rejects_values_outside_ten_to_four_hundred() {
+        for bad in ["5", "450", "-60", "abc", "NaN"] {
             assert!(
                 Args::try_parse_from(["pianito", "--max-deviation", bad]).is_err(),
                 "{bad} should be rejected"

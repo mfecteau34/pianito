@@ -203,14 +203,33 @@ impl PartialAnalyzer {
     /// pure noise), a fit beyond the adjacent semitone lacks strong partial
     /// evidence (the ambiguity guard below), or `target_hz` is non-positive.
     pub fn estimate_bass_f0(&self, samples: &[f32], target_hz: f32) -> Option<BassF0Estimate> {
-        if target_hz <= 0.0 {
+        self.estimate_bass_f0_within(samples, target_hz, BASS_SEARCH_CENTS)
+    }
+
+    /// [`estimate_bass_f0`](Self::estimate_bass_f0) over a search band of
+    /// `search_cents` either side of `target_hz` instead of the default
+    /// +/-200 c (`--max-deviation` above 200, for a badly out-of-tune
+    /// piano). The grid keeps its ~5 c step, and the adjacent-semitone
+    /// evidence gate applies to every fit past 100 c, however wide the band.
+    pub fn estimate_bass_f0_within(
+        &self,
+        samples: &[f32],
+        target_hz: f32,
+        search_cents: f32,
+    ) -> Option<BassF0Estimate> {
+        if target_hz <= 0.0 || search_cents <= 0.0 {
             return None;
         }
         let spectrum = self.magnitude_spectrum(samples)?;
         let nyquist = self.sample_rate as f32 / 2.0;
 
-        let (coarse_f0, coarse_b) =
-            coarse_bass_grid_search(&spectrum.mags, spectrum.bin_hz, nyquist, target_hz)?;
+        let (coarse_f0, coarse_b) = coarse_bass_grid_search(
+            &spectrum.mags,
+            spectrum.bin_hz,
+            nyquist,
+            target_hz,
+            search_cents,
+        )?;
 
         let matched = self.locate_partials(
             &spectrum,
@@ -235,7 +254,7 @@ impl PartialAnalyzer {
         // Sanity: the fit must stay near the guided target, not lock onto an
         // unrelated partial family (wrong note, octave, noise floor).
         let cents_from_target = 1200.0 * (f0_fit / target_hz).log2();
-        if cents_from_target.abs() > BASS_SEARCH_CENTS + BASS_FIT_DRIFT_MARGIN_CENTS {
+        if cents_from_target.abs() > search_cents + BASS_FIT_DRIFT_MARGIN_CENTS {
             return None;
         }
 
@@ -504,16 +523,20 @@ fn coarse_bass_grid_search(
     bin_hz: f32,
     nyquist: f32,
     target_hz: f32,
+    search_cents: f32,
 ) -> Option<(f32, f32)> {
-    let edge = 2.0f32.powf(BASS_SEARCH_CENTS / 1200.0);
+    let edge = 2.0f32.powf(search_cents / 1200.0);
     let f_lo = target_hz / edge;
     let f_hi = target_hz * edge;
+    // Same ~5 c step as the default band's BASS_F0_GRID_STEPS.
+    let steps =
+        ((BASS_F0_GRID_STEPS - 1) as f32 * search_cents / BASS_SEARCH_CENTS).round() as usize + 1;
 
     let mut best_score = 0.0f32;
     let mut best: Option<(f32, f32)> = None;
 
-    for i in 0..BASS_F0_GRID_STEPS {
-        let t = i as f32 / (BASS_F0_GRID_STEPS - 1) as f32;
+    for i in 0..steps {
+        let t = i as f32 / (steps - 1).max(1) as f32;
         let f0 = f_lo * (f_hi / f_lo).powf(t); // log-spaced across the cents band
         for &b in &BASS_B_GRID {
             let mut score = 0.0f32;

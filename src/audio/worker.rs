@@ -136,7 +136,17 @@ pub struct PitchWorker {
 impl PitchWorker {
     /// Spawn the worker thread over `source`. `source` is read in a loop
     /// until the returned handle is dropped.
-    pub fn spawn<S>(mut source: S) -> Self
+    pub fn spawn<S>(source: S) -> Self
+    where
+        S: AudioSource + Send + 'static,
+    {
+        Self::spawn_with_band(source, PitchDetector::DEFAULT_TARGET_BAND_CENTS)
+    }
+
+    /// [`spawn`](Self::spawn) with a guided search band of `band_cents`
+    /// either side of the target (see
+    /// [`PitchDetector::with_target_band_cents`]).
+    pub fn spawn_with_band<S>(mut source: S, band_cents: f32) -> Self
     where
         S: AudioSource + Send + 'static,
     {
@@ -153,7 +163,7 @@ impl PitchWorker {
         let signal_thread = Arc::clone(&signal);
 
         let handle = thread::spawn(move || {
-            let detector = PitchDetector::new(sample_rate);
+            let detector = PitchDetector::new(sample_rate).with_target_band_cents(band_cents);
             let mut audio_buffer = vec![0.0f32; PitchDetector::max_window_samples(sample_rate)];
             let mut filter = MedianFilter::new(MedianFilter::DEFAULT_WINDOW);
             let mut gate = SilenceGate::new(SILENCE_TIMEOUT);
