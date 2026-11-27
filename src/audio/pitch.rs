@@ -51,6 +51,17 @@ pub struct PitchDetector {
     partial_analyzer: PartialAnalyzer,
 }
 
+/// How far an octave-below note's odd partial may sit from `n * reading / 2`
+/// and still count (issue #82). Its stiffness and the reading's own error
+/// account for a few cents; a noise peak lands anywhere in a ~1400-cent band.
+const SUB_OCTAVE_POSITION_CENTS: f32 = 30.0;
+
+/// Weight an octave-below note's odd partial needs, relative to the strongest
+/// partial of that analysis (its 2nd, at the reading), to count (issue #82). A
+/// real octave-below strike's partial 1 or 3 is tens of percent of its 2nd;
+/// a room's noise floor under a struck note sits at a few percent.
+const SUB_OCTAVE_MIN_RATIO: f32 = 0.1;
+
 impl PitchDetector {
     /// Minimum amount by which the `2*tau` dip must beat the current dip for
     /// the octave post-check to move down an octave. Compared against
@@ -265,18 +276,18 @@ impl PitchDetector {
             return Err(DetectError::NoPitch);
         }
 
-        // Octave-below guard (issue #82): the clamp excludes 2*tau, so an
-        // octave-below strike's 2nd partial locks onto the target and would
-        // otherwise read as a confidently in-tune note. Re-analyze the same
-        // window under f0 = target/2 vs f0 = target and reject when the
-        // sub-octave family wins decisively.
-        if self.octave_below_wins(samples, target_hz) {
-            return Err(DetectError::NoPitch);
-        }
-
         let refined_tau = self.parabolic_interpolation(&cmnd, best);
         let frequency = self.sample_rate as f32 / refined_tau;
         let frequency = self.refine_spectral(samples, frequency);
+
+        // Octave-below guard (issue #82): the clamp excludes 2*tau, so an
+        // octave-below strike's 2nd partial locks onto the target and would
+        // otherwise read as a confidently in-tune note. Re-analyze the same
+        // window under f0 = reading/2 and reject when that note's own
+        // partials are there.
+        if self.octave_below_wins(samples, frequency) {
+            return Err(DetectError::NoPitch);
+        }
 
         Ok(PitchResult {
             frequency,
@@ -576,29 +587,38 @@ impl PitchDetector {
         }
     }
 
-    /// Decide whether an in-band `detect_for_target` candidate is actually the
-    /// note an octave below the target (issue #82).
+    /// Decide whether an in-band `detect_for_target` reading is actually the
+    /// 2nd partial of the note an octave below the target (issue #82).
     ///
     /// The target-clamped search cannot tell the two apart: an octave-below
-    /// note's 2nd partial is periodic at exactly the target, so it produces
-    /// the same in-band dip an in-tune fundamental does. The difference is
-    /// their fundamentals. An octave-below note has one at `target_hz / 2`;
-    /// an in-tune note has nothing there. Re-analyze the same window under the
-    /// sub-octave hypothesis and reject when that fundamental is recovered.
-    /// `locate_partials` drops a band holding only leakage (below 2% of the
-    /// strongest recovered partial), so a weak room hum cannot trip the guard
-    /// while a real sub-octave fundamental — even a weak one at ~20% of its
-    /// 2nd partial — is kept.
-    fn octave_below_wins(&self, samples: &[f32], target_hz: f32) -> bool {
-        let lower = target_hz / 2.0;
+    /// note's 2nd partial is periodic at the target, so it produces the same
+    /// in-band dip an in-tune fundamental does. The difference is the
+    /// octave-below note's *odd* partials, 1 and 3, at `reading_hz / 2` and
+    /// `3 * reading_hz / 2`: an in-tune note has nothing there. Re-analyze the
+    /// same window under that hypothesis and reject when either is found
+    /// where it belongs ([`SUB_OCTAVE_POSITION_CENTS`]) and with real weight
+    /// ([`SUB_OCTAVE_MIN_RATIO`]).
+    ///
+    /// Both conditions matter in a real room. The analyzer's search band for
+    /// partial 1 spans ~0.42 * f0 either side, and a home's noise floor (a
+    /// furnace fan, say) leaves *some* peak in it at 2-4% of the note: on an
+    /// upright's A4, single string, the old "any partial 1 at all" rule
+    /// rejected every frame of the loudest second of the strike, the noise
+    /// peak wandering between 135 and 258 Hz, never near 220.
+    fn octave_below_wins(&self, samples: &[f32], reading_hz: f32) -> bool {
+        let lower = reading_hz / 2.0;
         if lower <= 0.0 {
             return false;
         }
 
-        self.partial_analyzer
-            .analyze(samples, lower)
-            .iter()
-            .any(|p| p.n == 1)
+        let partials = self.partial_analyzer.analyze(samples, lower);
+        let strongest = partials.iter().map(|p| p.amplitude).fold(0.0f32, f32::max);
+        partials.iter().any(|p| {
+            (p.n == 1 || p.n == 3)
+                && p.amplitude >= SUB_OCTAVE_MIN_RATIO * strongest
+                && (1200.0 * (p.freq_hz / (f32::from(p.n) * lower)).log2()).abs()
+                    <= SUB_OCTAVE_POSITION_CENTS
+        })
     }
 }
 
@@ -1213,6 +1233,42 @@ mod tests {
         // Guided an octave up it must NOT report A4 as in tune.
         assert_eq!(
             detector.detect_for_target(&signal, 440.0).unwrap_err(),
+            DetectError::NoPitch
+        );
+    }
+
+    #[test]
+    fn test_octave_below_guard_ignores_room_noise() {
+        // A struck A4 over a room's noise floor: the noise leaves a stray peak
+        // somewhere in the sub-octave fundamental's wide search band, at a few
+        // percent of the note (field take: 135-258 Hz, never near 220, 2.5-4%
+        // of the 2nd partial). That is not an octave-below strike.
+        let partials = [(1.0, 1.0), (2.0, 0.6), (3.0, 0.4), (4.0, 0.25)];
+        let mut signal = inharmonic_stack(440.0, &partials, 0.0008, 0.2);
+        let hum = 183.0_f32; // where the field take's peak sat in mid-strike
+        for (i, s) in signal.iter_mut().enumerate() {
+            *s += 0.03 * (2.0 * std::f32::consts::PI * hum * i as f32 / SAMPLE_RATE as f32).sin();
+        }
+        let result = PitchDetector::new(SAMPLE_RATE)
+            .detect_for_target(&signal, 440.0)
+            .expect("a clean A4 over room noise must read");
+        assert!(within_semitones(result.frequency, 440.0, 0.1));
+    }
+
+    #[test]
+    fn test_octave_below_guard_catches_a_strike_with_no_fundamental() {
+        // Issue #82 when the octave-below note's fundamental is gone (common
+        // for a C2-C3 string): its 3rd partial still gives it away.
+        let signal = inharmonic_stack(
+            220.0,
+            &[(2.0, 1.0), (3.0, 0.5), (4.0, 0.3), (5.0, 0.2)],
+            0.0002,
+            0.2,
+        );
+        assert_eq!(
+            PitchDetector::new(SAMPLE_RATE)
+                .detect_for_target(&signal, 440.0)
+                .unwrap_err(),
             DetectError::NoPitch
         );
     }
