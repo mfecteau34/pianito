@@ -342,6 +342,9 @@ impl App {
         if let Some(tuning) = &mut self.tuning {
             tuning.advance_animation(now);
         }
+        if let Some(profiling) = &mut self.profiling {
+            profiling.advance_animation(now);
+        }
     }
 
     /// Set the sample rate of the active audio input (called once by `main`

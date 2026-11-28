@@ -1,6 +1,7 @@
 //! Piano profiling screen for measuring deviation of all 88 keys.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use ratatui::{
     buffer::Buffer,
@@ -12,7 +13,7 @@ use crate::audio::Partial;
 use crate::tuning::notes::{Note, NOTES};
 use crate::tuning::profile::PianoProfile;
 use crate::tuning::temperament::Temperament;
-use crate::ui::components::{Meter, Piano, Progress};
+use crate::ui::components::{Meter, NeedleTrail, Piano, Progress};
 use crate::ui::theme::{Shortcuts, Theme};
 
 /// Profiling screen for measuring all 88 keys sequentially.
@@ -51,6 +52,12 @@ pub struct ProfilingScreen {
     partial_frames: Vec<(f32, Vec<Partial>)>,
     /// The profile being built.
     profile: PianoProfile,
+    /// Needle smoothing and trail, as on the tuning screen (issue #32), so
+    /// the meter glides between the ~10 Hz readings instead of jumping.
+    /// Display only: a confirm still records the reading itself.
+    needle_trail: NeedleTrail,
+    /// Last render tick, for the smoothing's time step.
+    last_tick: Option<Instant>,
 }
 
 impl ProfilingScreen {
@@ -68,7 +75,29 @@ impl ProfilingScreen {
             current_partials: Vec::new(),
             partial_frames: Vec::new(),
             profile: PianoProfile::new(),
+            needle_trail: NeedleTrail::new(),
+            last_tick: None,
         }
+    }
+
+    /// Advance the needle smoothing by one render tick. Between readings
+    /// (a frame below the confidence floor, or silence) the needle holds
+    /// where it was rather than drifting back to centre, so the next
+    /// reading of the same strike continues from there.
+    pub fn advance_animation(&mut self, now: Instant) {
+        let dt = match self.last_tick {
+            Some(prev) => now.saturating_duration_since(prev),
+            None => Duration::ZERO,
+        };
+        self.last_tick = Some(now);
+        if let Some(cents) = self.current_cents {
+            self.needle_trail.update(cents, dt);
+        }
+    }
+
+    /// Start the needle afresh for a new note.
+    fn reset_needle(&mut self) {
+        self.needle_trail = NeedleTrail::new();
     }
 
     /// Set the in-tune tolerance in cents.
@@ -184,6 +213,7 @@ impl ProfilingScreen {
         // from frames read at this pitch: not the previous key's ringing tail.
         let partials = self.reduce_frames_near(Some(freq));
         self.reset_partials();
+        self.reset_needle();
         self.profile.record_note_full(
             note.midi,
             freq,
@@ -209,6 +239,7 @@ impl ProfilingScreen {
         self.current_cents = None;
         self.current_confidence = None;
         self.reset_partials();
+        self.reset_needle();
 
         self.is_complete()
     }
@@ -221,6 +252,7 @@ impl ProfilingScreen {
             self.current_cents = None;
             self.current_confidence = None;
             self.reset_partials();
+            self.reset_needle();
         }
     }
 
@@ -444,7 +476,10 @@ impl Widget for &ProfilingScreen {
 
         // Cents meter
         if let Some(cents) = self.current_cents {
-            let meter = Meter::new(cents).tolerance(self.tolerance);
+            let meter = Meter::new(cents)
+                .tolerance(self.tolerance)
+                .smoothed(self.needle_trail.smoothed())
+                .trail(self.needle_trail.trail());
             meter.render(meter_area, buf);
         } else {
             let meter = Meter::listening().tolerance(self.tolerance);
@@ -901,5 +936,68 @@ mod tests {
         let screen = ProfilingScreen::new();
         let rendered = render_to_string(&screen, 80, 10);
         assert!(rendered.contains("Terminal too small"));
+    }
+
+    #[test]
+    fn needle_glides_toward_a_reading_instead_of_jumping() {
+        let mut screen = ProfilingScreen::new();
+        let t0 = Instant::now();
+        screen.advance_animation(t0);
+        screen.update(440.0, 10.0, 0.9);
+        screen.advance_animation(t0 + Duration::from_millis(50));
+        let after_one_tick = screen.needle_trail.smoothed();
+        assert!(
+            after_one_tick > 0.0 && after_one_tick < 10.0,
+            "one 50 ms tick should move part of the way, got {after_one_tick}"
+        );
+        screen.advance_animation(t0 + Duration::from_secs(2));
+        assert!((screen.needle_trail.smoothed() - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn needle_holds_between_readings_of_a_strike() {
+        let mut screen = ProfilingScreen::new();
+        let t0 = Instant::now();
+        screen.advance_animation(t0);
+        screen.update(440.0, 8.0, 0.9);
+        screen.advance_animation(t0 + Duration::from_secs(2));
+        // A frame below the confidence floor: the needle must not sag to 0.
+        screen.clear();
+        screen.advance_animation(t0 + Duration::from_secs(3));
+        assert!((screen.needle_trail.smoothed() - 8.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn needle_restarts_for_the_next_note() {
+        let mut screen = ProfilingScreen::new();
+        let t0 = Instant::now();
+        screen.advance_animation(t0);
+        screen.update(27.5, -20.0, 0.9);
+        screen.advance_animation(t0 + Duration::from_secs(2));
+        assert!(!screen.confirm_note());
+        assert_eq!(screen.needle_trail.smoothed(), 0.0);
+
+        screen.update(29.1, 15.0, 0.9);
+        screen.advance_animation(t0 + Duration::from_secs(4));
+        screen.skip_note();
+        assert_eq!(screen.needle_trail.smoothed(), 0.0);
+
+        screen.update(30.9, 5.0, 0.9);
+        screen.advance_animation(t0 + Duration::from_secs(6));
+        screen.go_back();
+        assert_eq!(screen.needle_trail.smoothed(), 0.0);
+    }
+
+    #[test]
+    fn confirm_records_the_reading_not_the_smoothed_needle() {
+        let mut screen = ProfilingScreen::new();
+        let t0 = Instant::now();
+        screen.advance_animation(t0);
+        screen.update(27.6, 6.0, 0.9);
+        // Only a sliver of smoothing has happened yet.
+        screen.advance_animation(t0 + Duration::from_millis(10));
+        screen.confirm_note();
+        let recorded = screen.profile.notes[0].as_ref().expect("A0 recorded").cents;
+        assert!((recorded - 6.0).abs() < 1e-4, "recorded {recorded}");
     }
 }
