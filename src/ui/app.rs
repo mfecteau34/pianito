@@ -416,13 +416,23 @@ impl App {
             })
             .collect();
         self.files.set_entries(entries, select_id);
-        self.files.set_notice((unreadable > 0).then(|| {
-            format!(
+        let mut notices = Vec::new();
+        let pending = self.overrides.names();
+        if !pending.is_empty() {
+            notices.push(format!(
+                "Options {} will go into a NEW file (N) only; existing files keep their own settings.",
+                pending.join(" ")
+            ));
+        }
+        if unreadable > 0 {
+            notices.push(format!(
                 "{} unreadable file(s) in {} skipped",
                 unreadable,
                 store.dir().display()
-            )
-        }));
+            ));
+        }
+        self.files
+            .set_notice((!notices.is_empty()).then(|| notices.join("\n")));
     }
 
     /// Save the open tuning file, reporting a failure on the status line.
@@ -499,8 +509,8 @@ impl App {
                     .base_settings
                     .clone()
                     .unwrap_or_else(|| crate::config::Config::default().base_settings());
-                // The options typed for this run go into the new file
-                // (once: see `open_file`).
+                // The options typed for this run go into a file created at
+                // start (they are dropped once any file has been opened).
                 std::mem::take(&mut self.overrides).apply(&mut settings);
                 let file = TuningFile::new(name, description, settings);
                 if let Some(store) = &self.store {
@@ -561,14 +571,40 @@ impl App {
         }
     }
 
-    /// Open `file`: apply the command-line overrides to its settings (and
-    /// save them into it), restore every setting, its target curve and
-    /// profile, then show the menu, with "Resume tuning" if it has an
-    /// unfinished session.
-    pub fn open_file(&mut self, mut file: TuningFile) {
-        // The command line is for the first file opened (or created) only:
-        // another file opened later in the same run keeps its own settings.
-        let changed = std::mem::take(&mut self.overrides).apply(&mut file.settings);
+    /// Open an existing `file` from the list: its own settings, the
+    /// command line ignored (and discarded, with a warning saying how to
+    /// apply it: restart with `--tuning-file`, or edit with S).
+    pub fn open_file(&mut self, file: TuningFile) {
+        let ignored = std::mem::take(&mut self.overrides).names();
+        let name = file.name.clone();
+        self.open_file_inner(file, &SettingOverrides::default());
+        if !ignored.is_empty() && self.state == AppState::ModeSelect {
+            self.status.upsert(
+                StatusId::ResumeWarning,
+                format!(
+                    "Not applied to this existing file: {}. To apply them, restart with --tuning-file \"{}\" (or press S here).",
+                    ignored.join(", "),
+                    name
+                ),
+                Severity::Warning,
+                Some(Duration::from_secs(30)),
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Open `file` named on the command line (`--tuning-file`): the other
+    /// options given replace its settings and are saved into it.
+    pub fn open_file_with_overrides(&mut self, file: TuningFile) {
+        let overrides = std::mem::take(&mut self.overrides);
+        self.open_file_inner(file, &overrides);
+    }
+
+    /// Open `file`, applying `overrides` (saved into it), restore every
+    /// setting, its target curve and profile, then show the menu, with
+    /// "Resume tuning" if it has an unfinished session.
+    fn open_file_inner(&mut self, mut file: TuningFile, overrides: &SettingOverrides) {
+        let changed = overrides.apply(&mut file.settings);
         let settings = file.settings.clone();
 
         let target_curve = match &settings.target_curve {
@@ -718,12 +754,19 @@ impl App {
     /// unfinished tuning. `Err` says why not (no file, nothing to resume,
     /// curve unavailable); the app is then on the list or the menu.
     pub fn resume_last(&mut self) -> Result<(), String> {
-        let Some(entry) = self.files.entries().first() else {
-            return Err("no tuning file yet".to_string());
+        let name = match &self.current_file {
+            // Already open (--tuning-file): resume that one.
+            Some(file) => file.name.clone(),
+            None => {
+                let Some(entry) = self.files.entries().first() else {
+                    return Err("no tuning file yet".to_string());
+                };
+                let file = entry.file.clone();
+                let name = file.name.clone();
+                self.open_file(file);
+                name
+            }
         };
-        let file = entry.file.clone();
-        let name = file.name.clone();
-        self.open_file(file);
         if self.state != AppState::ModeSelect {
             return Err(format!("can't open \"{}\"", name));
         }
@@ -740,6 +783,11 @@ impl App {
             }
             None => Err(format!("\"{}\" has no unfinished tuning", name)),
         }
+    }
+
+    /// Note shown above the tuning-file list, if any.
+    pub fn files_notice(&self) -> Option<&str> {
+        self.files.notice()
     }
 
     /// The open tuning file, if any.
@@ -3641,20 +3689,40 @@ mod tuning_file_tests {
             "copy used, original gone"
         );
 
-        // With --tolerance 2.5: replaces the saved value, and is saved.
+        // With --tolerance 2.5, opened from the list: ignored, with a
+        // warning that says how to apply it.
         let overrides = SettingOverrides {
             tolerance: Some(2.5),
             ..Default::default()
         };
-        let mut app = app_with(&dir, overrides);
+        let mut app = app_with(&dir, overrides.clone());
+        assert!(app
+            .files_notice()
+            .is_some_and(|n| n.contains("--tolerance") && n.contains("NEW")));
         app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.tolerance, 3.5, "existing file keeps its own");
+        assert_eq!(store.list().0[0].settings.tolerance, 3.5);
+        let warning = app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .unwrap()
+            .to_string();
+        assert!(
+            warning.contains("--tolerance") && warning.contains("--tuning-file \"Piano\""),
+            "{warning}"
+        );
+
+        // Named with --tuning-file: applied and saved.
+        let mut app = app_with(&dir, overrides);
+        let file = TuningFileStore::at(dir.path()).find("piano").unwrap();
+        app.open_file_with_overrides(file);
         assert_eq!(app.tolerance, 2.5);
         assert_eq!(app.configured_a4, 442.0, "others still from the file");
         assert_eq!(store.list().0[0].settings.tolerance, 2.5);
         assert!(app
             .status
             .text_for(StatusId::ResumeWarning)
-            .is_some_and(|t| t.contains("--tolerance")));
+            .is_some_and(|t| t.contains("Saved in this tuning file: --tolerance")));
     }
 
     #[test]
@@ -3844,37 +3912,42 @@ mod tuning_file_tests {
     }
 
     #[test]
-    fn test_command_line_applies_to_the_first_file_opened_only() {
+    fn test_command_line_is_dropped_once_a_file_is_opened() {
         let dir = TempDir::new().unwrap();
         let store = TuningFileStore::at(dir.path());
-        let mut a = TuningFile::new("A", "", base());
-        a.modified_at = chrono::Utc::now();
-        let mut b = TuningFile::new("B", "", base());
-        b.modified_at = chrono::Utc::now() - chrono::Duration::days(1);
-        store.save(&a).unwrap();
-        store.save(&b).unwrap();
+        store.save(&TuningFile::new("A", "", base())).unwrap();
         let overrides = SettingOverrides {
             tolerance: Some(4.0),
             ..Default::default()
         };
         let mut app = app_with(&dir, overrides);
-        app.handle_key_event(key(KeyCode::Enter)); // A
-        assert_eq!(app.tolerance, 4.0);
+        app.handle_key_event(key(KeyCode::Enter)); // A, from the list
+        assert_eq!(app.tolerance, 2.0);
         app.handle_key(KeyCode::Esc);
-        app.handle_key_event(key(KeyCode::Down));
-        app.handle_key_event(key(KeyCode::Enter)); // B
-        assert_eq!(app.current_file().unwrap().name, "B");
-        assert_eq!(app.tolerance, 2.0, "B keeps its own");
-        let saved: Vec<_> = store.list().0;
-        let tol = |name: &str| {
-            saved
-                .iter()
-                .find(|f| f.name == name)
-                .unwrap()
-                .settings
-                .tolerance
-        };
-        assert_eq!((tol("A"), tol("B")), (4.0, 2.0));
+        assert!(app.files_notice().is_none(), "no longer pending");
+        // A file created now doesn't get them either.
+        create(&mut app, "B", "");
+        assert_eq!(app.tolerance, 2.0);
+        assert!(store.list().0.iter().all(|f| f.settings.tolerance == 2.0));
+    }
+
+    #[test]
+    fn test_resume_with_a_named_file_resumes_that_one() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let named = TuningFile::new("Named", "", base());
+        let mut newer = TuningFile::new("Newer", "", base());
+        newer.modified_at = chrono::Utc::now() + chrono::Duration::hours(1);
+        store.save(&named).unwrap();
+        store.save(&newer).unwrap();
+        let mut session = Session::concert_pitch(440.0);
+        session.tuning_file_id = Some(named.id.clone());
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.test_sessions = vec![session];
+        app.open_file_with_overrides(named);
+        assert!(app.resume_last().is_ok());
+        assert_eq!(app.current_file().unwrap().name, "Named");
+        assert_eq!(app.state(), AppState::Tuning);
     }
 
     #[test]

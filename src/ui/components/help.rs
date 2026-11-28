@@ -112,7 +112,7 @@ const RIGHT_COLUMN: &[(&str, &[(&str, &str)])] = &[
 /// on the same reference surface as the mode-dependent keys.
 const CLI_FLAGS: &str = "CLI flags (pianito --help): --a4 --stretch --profile --target-curve \
     --tolerance --max-deviation --beep --quick --resume, and --no-beep --no-quick \
-    --no-target-curve --no-profile; saved in the open tuning file. Subcommands: analyze, \
+    --no-target-curve --no-profile: for a new file, or the one named with --tuning-file. Subcommands: analyze, \
     reference, history, reset. Values in use: O.";
 
 impl Widget for &HelpOverlay {

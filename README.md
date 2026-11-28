@@ -213,17 +213,21 @@ changes nothing) and a link to the piano's profile.
   target-curve file (type a path; a copy is kept; empty for none) and the
   profile (pick a saved one with `←/→`). Numbers are checked against the
   same ranges as the options. From the menu, the new settings apply at once.
-- Options given on the command line replace the settings of the first file
-  opened (or created) **and are saved into it**, so you only type them once;
-  another file opened later in the same run keeps its own. A new file starts from the
+- Options given on the command line only go into a **new** tuning file
+  created at start, or into the file named with `--tuning-file NAME` (they
+  replace its settings and are saved into it). An existing file opened from
+  the list keeps its own settings: the list says so while options are
+  pending, and opening the file warns that they were not applied and how
+  to apply them (restart with `--tuning-file "NAME"`, or edit with `S`).
+  Once a file is opened, the options are dropped for the rest of the run. A new file starts from the
   config file and the options given. To switch something off again:
   `--no-beep`, `--no-quick`, `--no-target-curve`, `--no-profile`.
 - A profile made with Profile Piano is linked to the open file
   automatically. A linked profile that can't be found is reported; with
   `--stretch profile`, `register` or `wide`, tuning is then refused.
 - Deleting a tuning file keeps its profiles and sessions.
-- `--resume` opens the most recently used tuning file and resumes its
-  unfinished tuning right away.
+- `--resume` opens the most recently used tuning file (or the one named
+  with `--tuning-file`) and resumes its unfinished tuning right away.
 
 Tuning files are JSON files in the pianito data directory
 (`~/.local/share/pianito/tuning-files/` on Linux,

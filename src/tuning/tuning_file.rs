@@ -190,6 +190,46 @@ impl SettingOverrides {
         *self == Self::default()
     }
 
+    /// The options given, as typed (`--tolerance`, `--no-beep`...).
+    pub fn names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.a4.is_some() {
+            names.push("--a4");
+        }
+        if self.tolerance.is_some() {
+            names.push("--tolerance");
+        }
+        if self.max_deviation.is_some() {
+            names.push("--max-deviation");
+        }
+        if self.stretch.is_some() {
+            names.push("--stretch");
+        }
+        match self.beep {
+            Some(true) => names.push("--beep"),
+            Some(false) => names.push("--no-beep"),
+            None => {}
+        }
+        match self.quick_mode {
+            Some(true) => names.push("--quick"),
+            Some(false) => names.push("--no-quick"),
+            None => {}
+        }
+        if self.target_curve.is_some() {
+            names.push("--target-curve");
+        }
+        if self.clear_target_curve {
+            names.push("--no-target-curve");
+        }
+        if self.profile.is_some() {
+            names.push("--profile");
+        }
+        if self.clear_profile {
+            names.push("--no-profile");
+        }
+        names
+    }
+
     /// Apply to `settings`. Returns the names of the settings changed (for
     /// the status line).
     pub fn apply(&self, settings: &mut TuningSettings) -> Vec<&'static str> {
@@ -291,6 +331,44 @@ impl TuningFileStore {
         Ok(())
     }
 
+    /// The tuning file `wanted` names: its name (case and surrounding
+    /// spaces ignored), its ID, or the path of its JSON file.
+    pub fn find(&self, wanted: &str) -> Result<TuningFile, String> {
+        let (files, _) = self.list();
+        let key = wanted.trim().to_lowercase();
+        let path = Path::new(wanted);
+        let matches: Vec<&TuningFile> = files
+            .iter()
+            .filter(|f| {
+                f.name.trim().to_lowercase() == key
+                    || f.id == wanted
+                    || path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy() == f.file_name())
+            })
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok((*one).clone()),
+            [] => {
+                let names: Vec<String> = files.iter().map(|f| format!("\"{}\"", f.name)).collect();
+                Err(if names.is_empty() {
+                    format!("no tuning file named \"{}\" (there are none yet)", wanted)
+                } else {
+                    format!(
+                        "no tuning file named \"{}\"; existing: {}",
+                        wanted,
+                        names.join(", ")
+                    )
+                })
+            }
+            many => Err(format!(
+                "{} tuning files are named \"{}\": rename one (E on the start screen)",
+                many.len(),
+                wanted
+            )),
+        }
+    }
+
     /// Delete `file` (its profiles and sessions are kept).
     pub fn delete(&self, file: &TuningFile) -> anyhow::Result<()> {
         let path = self.dir.join(file.file_name());
@@ -337,6 +415,27 @@ mod tests {
 
         store.delete(&older).unwrap();
         assert_eq!(store.list().0, vec![newer]);
+    }
+
+    #[test]
+    fn test_find_by_name_id_or_path() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let file = TuningFile::new("Étude Salon", "", settings());
+        store.save(&file).unwrap();
+        assert_eq!(store.find("  étude salon ").unwrap().id, file.id);
+        assert_eq!(store.find(&file.id).unwrap().id, file.id);
+        let path = dir.path().join(file.file_name());
+        assert_eq!(store.find(&path.display().to_string()).unwrap().id, file.id);
+        let err = store.find("Autre").unwrap_err();
+        assert!(err.contains("\"Étude Salon\""), "{err}");
+        store
+            .save(&TuningFile::new("étude salon", "", settings()))
+            .unwrap();
+        assert!(store
+            .find("Étude salon")
+            .unwrap_err()
+            .contains("2 tuning files"));
     }
 
     #[test]

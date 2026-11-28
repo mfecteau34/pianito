@@ -77,7 +77,16 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Reset) => reset_sessions()?,
         None => {
             let overrides = cli_overrides(&args)?;
-            run_interactive(&config, overrides, args.resume)?
+            let store = TuningFileStore::user()
+                .ok_or_else(|| anyhow::anyhow!("could not determine the pianito data directory"))?;
+            // --tuning-file: that file, with the options applied. Looked up
+            // before the microphone and the TUI, so a wrong name is reported
+            // plainly on the terminal.
+            let named = match &args.tuning_file {
+                Some(name) => Some(store.find(name).map_err(|e| anyhow::anyhow!(e))?),
+                None => None,
+            };
+            run_interactive(&config, store, overrides, named, args.resume)?
         }
     }
 
@@ -264,7 +273,9 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667); // ~60fps
 /// (or, with `--resume`, straight into the last file's unfinished tuning).
 fn run_interactive(
     config: &Config,
+    store: TuningFileStore,
     overrides: SettingOverrides,
+    named: Option<pianito::tuning::tuning_file::TuningFile>,
     resume: bool,
 ) -> anyhow::Result<()> {
     // Initialize audio capture. `mic` is kept alive for the whole function
@@ -282,9 +293,10 @@ fn run_interactive(
 
     let sample_rate = mic.sample_rate();
 
-    let store = TuningFileStore::user()
-        .ok_or_else(|| anyhow::anyhow!("could not determine the pianito data directory"))?;
     let mut app = App::with_tuning_files(store, config.base_settings(), overrides);
+    if let Some(file) = named {
+        app.open_file_with_overrides(file);
+    }
     if resume {
         match app.resume_last() {
             Ok(()) => {}

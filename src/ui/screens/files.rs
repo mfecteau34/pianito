@@ -283,6 +283,11 @@ impl FilesScreen {
         self.notice = notice;
     }
 
+    /// Note shown above the list.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     /// Whether text is being typed (a form is open): keys like `q`, `o`
     /// or `?` are then text, not commands.
     pub fn is_typing(&self) -> bool {
@@ -478,7 +483,11 @@ impl Widget for &FilesScreen {
         // List
         let mut lines: Vec<Line> = Vec::new();
         if let Some(notice) = &self.notice {
-            lines.push(Line::from(Span::styled(notice.clone(), Theme::warning())));
+            for part in notice.lines() {
+                for row in wrap(part, list_area.width as usize) {
+                    lines.push(Line::from(Span::styled(row, Theme::warning())));
+                }
+            }
         }
         if self.entries.is_empty() {
             lines.push(Line::from(""));
@@ -568,6 +577,32 @@ impl Widget for &FilesScreen {
             Mode::Settings { form, .. } => form.as_ref().render(area, buf),
         }
     }
+}
+
+/// Word-wrap `text` to `width` columns (a word longer than a row is cut).
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for word in text.split_whitespace() {
+        let len = row.chars().count();
+        if len > 0 && len + 1 + word.chars().count() > width {
+            rows.push(std::mem::take(&mut row));
+        }
+        if !row.is_empty() {
+            row.push(' ');
+        }
+        row.push_str(word);
+        while row.chars().count() > width {
+            let head: String = row.chars().take(width).collect();
+            row = row.chars().skip(width).collect();
+            rows.push(head);
+        }
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {

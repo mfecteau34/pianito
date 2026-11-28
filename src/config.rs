@@ -17,10 +17,17 @@ pub struct Args {
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Open the most recently used tuning file and resume its unfinished
-    /// tuning right away.
+    /// Open the most recently used tuning file (or the one given with
+    /// --tuning-file) and resume its unfinished tuning right away.
     #[arg(long)]
     pub resume: bool,
+
+    /// Open this tuning file directly (its name, as on the start screen)
+    /// and apply the other options given to it, saving them. Without it,
+    /// options only go into a new tuning file created at start; an existing
+    /// file opened from the list keeps its own settings.
+    #[arg(long, value_name = "NAME")]
+    pub tuning_file: Option<String>,
 
     /// Start with Quick Tune preselected (tune relative to current pitch center).
     #[arg(long, conflicts_with = "no_quick")]
@@ -377,6 +384,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -405,6 +413,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -428,6 +437,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -451,6 +461,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -477,6 +488,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -500,6 +512,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -526,6 +539,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
@@ -643,6 +657,7 @@ mod tests {
             max_deviation: None,
             tolerance: None,
             no_beep: false,
+            tuning_file: None,
             no_quick: false,
             no_target_curve: false,
             no_profile: false,
