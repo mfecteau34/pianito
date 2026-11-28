@@ -25,11 +25,14 @@ pub enum SelectedMode {
 
 impl SelectedMode {
     /// Every entry, in menu order.
+    /// Workflow order: measure the piano, tune its worst notes, a full
+    /// pass at a fixed A4, then the maintenance pass at the piano's own
+    /// pitch.
     pub const ALL: [SelectedMode; 4] = [
-        SelectedMode::QuickTune,
-        SelectedMode::ConcertPitch,
         SelectedMode::Profile,
         SelectedMode::WorstFirst,
+        SelectedMode::ConcertPitch,
+        SelectedMode::QuickTune,
     ];
 
     /// Get the mode title. `a4` is the configured reference (`--a4`).
@@ -483,24 +486,27 @@ mod tests {
         assert!(screen.is_resume_selected());
         screen.next();
         assert!(!screen.is_resume_selected());
-        assert_eq!(screen.selected(), SelectedMode::QuickTune);
+        assert_eq!(screen.selected(), SelectedMode::Profile, "first mode");
+        screen.next();
+        assert_eq!(screen.selected(), SelectedMode::WorstFirst);
+        screen.prev();
         screen.prev();
         assert!(screen.is_resume_selected());
         screen.prev();
-        assert_eq!(screen.selected(), SelectedMode::WorstFirst);
+        assert_eq!(screen.selected(), SelectedMode::QuickTune, "last mode");
         screen.next();
         assert!(screen.is_resume_selected(), "last entry wraps to resume");
         screen.set_resume(None);
         assert!(!screen.is_resume_selected());
-        screen.select(SelectedMode::QuickTune);
+        screen.select(SelectedMode::Profile);
         screen.prev();
         assert_eq!(
             screen.selected(),
-            SelectedMode::WorstFirst,
+            SelectedMode::QuickTune,
             "no resume: wraps"
         );
         screen.next();
-        assert_eq!(screen.selected(), SelectedMode::QuickTune);
+        assert_eq!(screen.selected(), SelectedMode::Profile);
     }
 
     #[test]

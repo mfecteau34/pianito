@@ -2217,7 +2217,7 @@ mod tests {
     /// autosave_session is a no-op under cfg(test)).
     fn concert_app() -> App {
         let mut app = App::new();
-        app.mode_select.next(); // QuickTune -> ConcertPitch
+        app.mode_select.select(SelectedMode::ConcertPitch);
         app.start_session();
         assert_eq!(app.state(), AppState::Tuning);
         app
@@ -2240,11 +2240,14 @@ mod tests {
     fn test_mode_select_up_wraps_backward() {
         let mut app = App::new();
 
-        app.handle_key(KeyCode::Up);
-        assert_eq!(app.mode_select.selected(), SelectedMode::WorstFirst);
-
+        // Quick Tune is the last entry.
         app.handle_key(KeyCode::Down);
+        assert_eq!(app.mode_select.selected(), SelectedMode::Profile, "wraps");
+
+        app.handle_key(KeyCode::Up);
         assert_eq!(app.mode_select.selected(), SelectedMode::QuickTune);
+        app.handle_key(KeyCode::Up);
+        assert_eq!(app.mode_select.selected(), SelectedMode::ConcertPitch);
     }
 
     #[test]
@@ -3304,8 +3307,7 @@ mod tests {
     #[test]
     fn test_profiling_target_stays_synced_with_note() {
         let mut app = App::new();
-        app.mode_select.next();
-        app.mode_select.next(); // Profile
+        app.mode_select.select(SelectedMode::Profile);
         app.start_session();
 
         let profiling = app.profiling.as_ref().unwrap();
