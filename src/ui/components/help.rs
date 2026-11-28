@@ -55,7 +55,11 @@ impl HelpOverlay {
 }
 
 /// One row in a keybinding group: (key hint, action).
-const GLOBAL: &[(&str, &str)] = &[("?", "Toggle this help"), ("any key", "Close this help")];
+const GLOBAL: &[(&str, &str)] = &[
+    ("?", "Toggle this help"),
+    ("any key", "Close this help"),
+    ("O", "Show settings (O / Esc close)"),
+];
 
 const MODE_SELECT: &[(&str, &str)] = &[
     ("↑/↓", "Navigate modes"),

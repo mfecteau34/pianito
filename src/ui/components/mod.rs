@@ -7,6 +7,7 @@ pub mod meter;
 pub mod note_glyph;
 pub mod piano;
 pub mod progress;
+pub mod settings;
 
 pub use animation::{LockAnimation, NeedleTrail};
 pub use help::HelpOverlay;
@@ -15,3 +16,4 @@ pub use meter::Meter;
 pub use note_glyph::NoteGlyph;
 pub use piano::Piano;
 pub use progress::Progress;
+pub use settings::{SettingsOverlay, SettingsView};

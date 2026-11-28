@@ -275,6 +275,7 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
     // Drives the partial analyzer's register window (issue #22); must match
     // the real device rate, not the `App::new` placeholder.
     app.set_sample_rate(sample_rate);
+    app.set_input_device(mic.device_name());
 
     // Audio output for the lock beep (config/--beep). Opened before the TUI
     // so a missing output device degrades to a status-line warning instead

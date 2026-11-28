@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use clap::ValueEnum;
 use crossterm::event::KeyCode;
 use ratatui::{layout::Rect, widgets::Paragraph, Frame};
 
@@ -14,7 +15,7 @@ use crate::tuning::session::{Session, TuningMode};
 use crate::tuning::stretch::{StretchCurve, StretchMode};
 use crate::tuning::temperament::Temperament;
 
-use super::components::HelpOverlay;
+use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     mode_select::SelectedMode, CalibrationScreen, CompleteScreen, ModeSelectScreen,
     ProfilingScreen, TuningScreen,
@@ -111,6 +112,16 @@ pub struct App {
     /// '?' help overlay. Checked before any screen-specific key handling so
     /// its input never leaks through to the screen underneath.
     help: HelpOverlay,
+    /// 'o' settings overlay. Like `help`, sees every key before the screen.
+    settings: SettingsOverlay,
+    /// `--target-curve` / `--profile` file paths, shown in the settings
+    /// overlay (the loaded contents live in `custom_curve` / `cli_profile`).
+    target_curve_path: Option<std::path::PathBuf>,
+    profile_path: Option<std::path::PathBuf>,
+    /// `--resume` was given.
+    resume: bool,
+    /// Name of the audio input device, set by `main` once it is open.
+    input_device: Option<String>,
     /// Sample rate of the active audio input. Defaults to a placeholder
     /// until `main` calls `set_sample_rate` once the real device is open;
     /// only used to size the partial analyzer's register window (issue #22).
@@ -159,6 +170,11 @@ impl App {
             status: StatusQueue::new(),
             watchdog: SilenceWatchdog::new(SilenceWatchdog::DEFAULT_TIMEOUT, Instant::now()),
             help: HelpOverlay::new(),
+            settings: SettingsOverlay::new(),
+            target_curve_path: None,
+            profile_path: None,
+            resume: false,
+            input_device: None,
             sample_rate: Self::DEFAULT_SAMPLE_RATE,
             partial_analyzer: PartialAnalyzer::new(Self::DEFAULT_SAMPLE_RATE),
             out_of_tolerance_confirmed: false,
@@ -181,6 +197,9 @@ impl App {
         };
         app.mode_select.select(app.default_mode);
         app.custom_curve = config.target_curve.clone();
+        app.target_curve_path = config.target_curve_path.clone();
+        app.profile_path = config.profile_path.clone();
+        app.resume = config.resume;
         app.cli_profile = config.profile.clone();
         app.profile = config.profile.clone();
         app.set_stretch_mode(config.stretch);
@@ -396,6 +415,11 @@ impl App {
     /// Set the sample rate of the active audio input (called once by `main`
     /// after the mic opens). Rebuilds the partial analyzer so its internal
     /// bin-width math matches the real device rate (issue #22).
+    /// Record the audio input device's name for the settings overlay.
+    pub fn set_input_device(&mut self, name: impl Into<String>) {
+        self.input_device = Some(name.into());
+    }
+
     pub fn set_sample_rate(&mut self, sample_rate: u32) {
         self.sample_rate = sample_rate;
         self.partial_analyzer = PartialAnalyzer::new(sample_rate);
@@ -551,7 +575,13 @@ impl App {
     /// whatever key closes it, so that key never also acts on the screen
     /// underneath (e.g. `s` closing the overlay must not also skip a note).
     pub fn handle_key(&mut self, key: KeyCode) {
-        if self.help.handle_key(key) {
+        // An open settings overlay keeps every key (only `o`/`Esc` close
+        // it), so `?` can't stack the help on top of it.
+        if self.settings.is_open() {
+            self.settings.handle_key(key);
+            return;
+        }
+        if self.help.handle_key(key) || self.settings.handle_key(key) {
             return;
         }
 
@@ -1182,11 +1212,114 @@ impl App {
             }
         }
 
-        // Help overlay renders last so it sits on top of the screen and the
+        // Overlay keys, always shown: right end of the top border, clear
+        // of the screen's title on the left.
+        let hint_width = settings::KEY_HINT.chars().count() as u16;
+        if area.height > 2 && area.width >= hint_width + 34 {
+            let hint_area = Rect::new(area.x + area.width - hint_width - 2, area.y, hint_width, 1);
+            frame.render_widget(
+                Paragraph::new(settings::KEY_HINT).style(Theme::muted()),
+                hint_area,
+            );
+        }
+
+        // Overlays render last so they sit on top of the screen and the
         // status line, on any state.
         if self.help.is_open() {
             frame.render_widget(&self.help, area);
         }
+        if self.settings.is_open() {
+            let rows = self.settings_rows();
+            frame.render_widget(SettingsView::new(&rows), area);
+        }
+    }
+
+    /// The settings overlay's rows, from the live app state.
+    fn settings_rows(&self) -> Vec<(&'static str, String)> {
+        fn file_name(path: &std::path::Path) -> String {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        }
+        fn on_off(on: bool) -> String {
+            if on { "on" } else { "off" }.to_string()
+        }
+
+        let mut a4 = format!("{:.1} Hz (--a4)", self.configured_a4);
+        let in_use = self.temperament.a4();
+        if (in_use - self.configured_a4).abs() > 0.05 {
+            a4.push_str(&format!(", {:.1} Hz in use (calibrated)", in_use));
+        }
+
+        let mode_name = self
+            .stretch_mode
+            .to_possible_value()
+            .map(|v| v.get_name().to_string())
+            .unwrap_or_else(|| format!("{:?}", self.stretch_mode));
+        let stretch = match (&self.custom_curve, self.stretch_mode) {
+            (Some(_), _) => format!("{} (ignored: target curve file)", mode_name),
+            (None, StretchMode::Profile | StretchMode::Register | StretchMode::Wide)
+                if self.profile.is_none() =>
+            {
+                format!("{} (Railsback until a profile is loaded)", mode_name)
+            }
+            _ => mode_name,
+        };
+
+        let target_curve = match (&self.target_curve_path, &self.custom_curve) {
+            (Some(path), Some(_)) => path.display().to_string(),
+            _ => "none".to_string(),
+        };
+
+        let profile = match &self.profile {
+            None => "none".to_string(),
+            Some(profile) => {
+                let measured = profile.notes.iter().filter(|n| n.is_some()).count();
+                let from_file = self
+                    .cli_profile
+                    .as_ref()
+                    .is_some_and(|cli| cli.id == profile.id);
+                match (&self.profile_path, from_file) {
+                    (Some(path), true) => {
+                        format!("{} ({}/88 notes)", file_name(path), measured)
+                    }
+                    _ => format!("measured this session ({}/88 notes)", measured),
+                }
+            }
+        };
+
+        let default_mode = match self.default_mode {
+            SelectedMode::QuickTune => "Quick Tune",
+            SelectedMode::ConcertPitch => "Concert Pitch",
+            SelectedMode::Profile => "Profile",
+        };
+
+        let input = match &self.input_device {
+            Some(name) => format!("{} @ {} Hz", name, self.sample_rate),
+            None => format!("{} Hz", self.sample_rate),
+        };
+
+        let config_file = crate::config::Config::config_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+
+        vec![
+            ("A4 reference", a4),
+            ("Tolerance", format!("±{:.1} c", self.tolerance)),
+            (
+                "Max deviation",
+                format!("{:.0} c (--max-deviation)", self.max_deviation),
+            ),
+            ("Stretch", stretch),
+            ("Target curve", target_curve),
+            ("Profile", profile),
+            ("Lock beep", on_off(self.beep_enabled)),
+            ("Default mode", default_mode.to_string()),
+            ("Resume", on_off(self.resume)),
+            ("Audio input", input),
+            ("Config file", config_file),
+        ]
     }
 }
 
@@ -2048,6 +2181,94 @@ mod tests {
         app.handle_key(KeyCode::Esc);
         assert!(!app.help.is_open());
         assert!(!app.should_quit(), "Esc must close the overlay, not quit");
+    }
+
+    #[test]
+    fn test_o_opens_and_closes_settings_overlay() {
+        let mut app = concert_app();
+        app.handle_key(KeyCode::Char('o'));
+        assert!(app.settings.is_open());
+        app.handle_key(KeyCode::Char('o'));
+        assert!(!app.settings.is_open());
+    }
+
+    #[test]
+    fn test_settings_overlay_keeps_keys_from_the_screen() {
+        let mut app = concert_app();
+        let index_before = app.flow.as_ref().unwrap().current_note_index();
+        app.handle_key(KeyCode::Char('o'));
+
+        for key in [KeyCode::Char('s'), KeyCode::Char('q'), KeyCode::Char('?')] {
+            app.handle_key(key);
+            assert!(app.settings.is_open(), "{:?} must not close settings", key);
+        }
+        assert!(!app.help.is_open(), "? must not stack help on settings");
+        assert!(!app.should_quit(), "q must not quit behind settings");
+        assert_eq!(
+            app.flow.as_ref().unwrap().current_note_index(),
+            index_before,
+            "s must not skip behind settings"
+        );
+
+        app.handle_key(KeyCode::Esc);
+        assert!(!app.settings.is_open());
+        assert!(!app.should_quit(), "Esc must close settings, not quit");
+    }
+
+    #[test]
+    fn test_o_while_help_open_only_closes_help() {
+        let mut app = concert_app();
+        app.handle_key(KeyCode::Char('?'));
+        app.handle_key(KeyCode::Char('o'));
+        assert!(!app.help.is_open());
+        assert!(!app.settings.is_open());
+    }
+
+    #[test]
+    fn test_p_still_toggles_piano_progress_not_settings() {
+        let mut app = concert_app();
+        app.handle_key(KeyCode::Char('p'));
+        assert!(!app.settings.is_open());
+    }
+
+    #[test]
+    fn test_settings_rows_show_live_values() {
+        let mut config = test_config(442.0);
+        config.max_deviation = 80.0;
+        config.target_curve_path = Some(std::path::PathBuf::from("/x/retouche-5c.csv"));
+        config.target_curve = Some(StretchCurve::railsback_default());
+        let mut app = App::with_config(&config);
+        app.set_input_device("H1essential");
+        app.set_sample_rate(48_000);
+
+        let rows = app.settings_rows();
+        let value = |label: &str| {
+            rows.iter()
+                .find(|(l, _)| *l == label)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("missing row {}", label))
+        };
+        assert!(value("A4 reference").starts_with("442.0 Hz"));
+        assert!(value("Max deviation").starts_with("80 c"));
+        assert!(value("Target curve").ends_with("retouche-5c.csv"));
+        assert!(value("Stretch").contains("ignored"));
+        assert_eq!(value("Profile"), "none");
+        assert_eq!(value("Audio input"), "H1essential @ 48000 Hz");
+    }
+
+    #[test]
+    fn test_key_hint_is_drawn_on_every_screen() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut app = concert_app();
+        for state in [AppState::Tuning, AppState::ModeSelect] {
+            app.state = state;
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.render(f)).unwrap();
+            let top: String = (0..80)
+                .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_string())
+                .collect();
+            assert!(top.contains("[O] Settings"), "{:?}: {}", state, top);
+        }
     }
 
     #[test]

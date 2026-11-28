@@ -180,6 +180,7 @@ pub struct MicCapture {
     error: Arc<Mutex<Option<String>>>,
     sample_rate: u32,
     max_samples: usize,
+    device_name: String,
 }
 
 impl MicCapture {
@@ -191,6 +192,7 @@ impl MicCapture {
             .default_input_device()
             .ok_or(CaptureError::NoInputDevice)?;
 
+        let device_name = device.name().unwrap_or_else(|_| "unknown".to_string());
         let config = device.default_input_config()?;
         let sample_rate = config.sample_rate().0;
         let sample_format = config.sample_format();
@@ -232,7 +234,13 @@ impl MicCapture {
             error,
             sample_rate,
             max_samples,
+            device_name,
         })
+    }
+
+    /// Name of the input device the stream was opened on.
+    pub fn device_name(&self) -> &str {
+        &self.device_name
     }
 
     /// Number of samples retained in the capture ring buffer.
