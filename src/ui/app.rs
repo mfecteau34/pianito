@@ -157,7 +157,7 @@ impl App {
             complete: None,
             temperament: Temperament::new(),
             configured_a4: 440.0,
-            tolerance: 5.0,
+            tolerance: crate::config::DEFAULT_TOLERANCE_CENTS,
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
@@ -1111,7 +1111,7 @@ impl App {
             .as_ref()
             .map(|flow| flow.session().completed_notes.clone())
             .unwrap_or_default();
-        self.complete = Some(CompleteScreen::new(completed_notes));
+        self.complete = Some(CompleteScreen::new(completed_notes, self.tolerance));
         self.state = AppState::Complete;
     }
 
@@ -1325,7 +1325,7 @@ impl App {
             ("A4 reference", "--a4", a4),
             (
                 "Tolerance",
-                "config file",
+                "--tolerance",
                 format!("±{:.1} c", self.tolerance),
             ),
             (

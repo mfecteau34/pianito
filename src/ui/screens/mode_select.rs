@@ -24,7 +24,10 @@ impl SelectedMode {
     pub fn title(&self, a4: f32) -> String {
         match self {
             Self::QuickTune => "Quick Tune".to_string(),
-            Self::ConcertPitch => format!("Concert Pitch (A4 = {})", format_hz(a4)),
+            // "Concert pitch" is A4 = 440 Hz by definition (ISO 16); any
+            // other reference gets a name that doesn't claim it.
+            Self::ConcertPitch if is_concert_pitch(a4) => "Concert Pitch (A4 = 440 Hz)".to_string(),
+            Self::ConcertPitch => format!("Fixed Pitch (A4 = {})", format_hz(a4)),
             Self::Profile => "Profile Piano".to_string(),
         }
     }
@@ -33,13 +36,19 @@ impl SelectedMode {
     pub fn description(&self, a4: f32) -> String {
         match self {
             Self::QuickTune => "Calibrate to the piano's current pitch center, then tune all strings relative to that. Best for regular maintenance.".to_string(),
+            Self::ConcertPitch if is_concert_pitch(a4) => "Tune all strings to standard concert pitch (A4 = 440 Hz). Use for pianos that are already close to pitch.".to_string(),
             Self::ConcertPitch => format!(
-                "Tune all strings to concert pitch (A4 = {}). Use for pianos that are already close to pitch.",
+                "Tune all strings to A4 = {} (set by --a4; concert pitch is 440 Hz). Use for pianos already close to that pitch.",
                 format_hz(a4)
             ),
             Self::Profile => "Play all 88 keys (A0→C8) to measure deviations, then tune worst notes first while preserving the temperament octave.".to_string(),
         }
     }
+}
+
+/// Whether `a4` is concert pitch, 440 Hz (to the display's 0.1 Hz).
+fn is_concert_pitch(a4: f32) -> bool {
+    (a4 - 440.0).abs() < 0.05
 }
 
 /// `440 Hz`, or `442.5 Hz` when the reference isn't a whole number.
@@ -319,11 +328,15 @@ mod tests {
     fn test_concert_pitch_shows_configured_a4() {
         assert_eq!(
             SelectedMode::ConcertPitch.title(442.0),
-            "Concert Pitch (A4 = 442 Hz)"
+            "Fixed Pitch (A4 = 442 Hz)"
         );
-        assert!(SelectedMode::ConcertPitch
-            .description(439.5)
-            .contains("A4 = 439.5 Hz"));
+        let description = SelectedMode::ConcertPitch.description(439.5);
+        assert!(description.contains("A4 = 439.5 Hz"), "{}", description);
+        assert!(!description.contains("standard concert pitch"));
+        assert_eq!(
+            SelectedMode::ConcertPitch.title(432.0),
+            "Fixed Pitch (A4 = 432 Hz)"
+        );
         assert_eq!(
             SelectedMode::ConcertPitch.title(440.0),
             "Concert Pitch (A4 = 440 Hz)"

@@ -310,7 +310,7 @@ impl TuningScreen {
             phase_name,
             show_piano_progress: false,
             completed_notes: HashSet::new(),
-            tolerance: 5.0,
+            tolerance: crate::config::DEFAULT_TOLERANCE_CENTS,
             needle_trail: NeedleTrail::new(),
             lock_anim: LockAnimation::new(),
             last_tick: None,

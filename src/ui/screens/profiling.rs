@@ -71,7 +71,7 @@ impl ProfilingScreen {
             // NOTE: pre-sync default only; App overwrites this via
             // set_target_freq with the stretch/a4-adjusted target
             target_freq: Temperament::new().frequency(NOTES[0].midi),
-            tolerance: 5.0,
+            tolerance: crate::config::DEFAULT_TOLERANCE_CENTS,
             current_partials: Vec::new(),
             partial_frames: Vec::new(),
             profile: PianoProfile::new(),

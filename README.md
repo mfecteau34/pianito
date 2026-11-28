@@ -118,7 +118,8 @@ pianito --quick
 Flags:
 
 - `--a4 <HZ>` sets the reference frequency for Concert Pitch and Profile
-  sessions. It is also the fallback when you skip Quick Tune calibration, and
+  sessions. Concert pitch means A4 = 440 Hz, so with any other value the
+  menu entry reads "Fixed Pitch (A4 = ... Hz)" instead. It is also the fallback when you skip Quick Tune calibration, and
   it applies to the `reference` and `analyze` subcommands. On `--resume`, the
   session's original A4 wins.
 - `--quick` preselects Quick Tune in the mode-select menu.
@@ -144,6 +145,14 @@ Flags:
   Pitch without profiling again. pianito only reads the file. It stops
   before the interface if the file can't be read or fitted, or if the
   stretch mode doesn't use a profile.
+- `--tolerance <CENTS>` (default 2, range 0.5-50) sets the in-tune zone,
+  in cents either side of the target: the meter's green zone, the lock
+  (and its beep), the warning when you confirm a note outside it, and the
+  end-of-session breakdown. It overrides `tolerance` in the config file.
+  The default is 2 because on a piano a 5-cent error already beats
+  audibly against the octave (about 1.3 beats per second at A4), while
+  the reading itself wobbles by about ±0.5-1 cent, so a 1-cent zone
+  flickers. Unisons still need the ear: no zone is fine enough for them.
 - `--max-deviation <CENTS>` (default 200, range 10-400) ignores readings
   further than this from the current note's target, in Tuning and Profile.
   200 is how far guided detection searches anyway, so the default changes
@@ -218,8 +227,9 @@ Configuration is read from the pianito config directory:
 a4 = 440.0
 
 # Tolerance in cents for the "in tune" zone on the meter,
-# direction hints, and the lock beep
-tolerance = 5.0
+# direction hints, the lock beep and the end-of-session breakdown
+# (CLI --tolerance overrides)
+tolerance = 2.0
 
 # Beep once when a note locks into the in-tune zone
 # (CLI --beep also enables this)

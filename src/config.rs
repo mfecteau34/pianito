@@ -51,6 +51,13 @@ pub struct Args {
     )]
     pub max_deviation: f32,
 
+    /// Width of the in-tune zone, in cents either side of the target
+    /// (0.5-50; default 2, or `tolerance` in the config file). Drives the
+    /// meter's green zone, the lock and its beep, the confirm warning and
+    /// the end-of-session breakdown.
+    #[arg(long, value_name = "CENTS", value_parser = parse_tolerance)]
+    pub tolerance: Option<f32>,
+
     /// Tune to a target curve read from FILE instead of the stretch mode:
     /// one `note, cents` line per key (cents from equal temperament; keys
     /// left out are interpolated). See the README for the format.
@@ -79,6 +86,16 @@ fn parse_max_deviation(s: &str) -> Result<f32, String> {
         .map_err(|_| format!("'{}' is not a valid number", s))?;
     if !(10.0..=400.0).contains(&cents) {
         return Err("max deviation must be between 10 and 400 cents".to_string());
+    }
+    Ok(cents)
+}
+
+fn parse_tolerance(s: &str) -> Result<f32, String> {
+    let cents: f32 = s
+        .parse()
+        .map_err(|_| format!("'{}' is not a valid number", s))?;
+    if !(0.5..=50.0).contains(&cents) {
+        return Err("tolerance must be between 0.5 and 50 cents".to_string());
     }
     Ok(cents)
 }
@@ -145,8 +162,14 @@ fn default_a4() -> f32 {
     440.0
 }
 
+/// Default in-tune zone, in cents. 2 rather than a guitar tuner's 5: on a
+/// piano a 5-cent error beats audibly against the octave (about 1.3 beats/s
+/// at A4), while the reading's own jitter (about ±0.5-1 c) would make a
+/// 1-cent zone flicker.
+pub const DEFAULT_TOLERANCE_CENTS: f32 = 2.0;
+
 fn default_tolerance() -> f32 {
-    5.0
+    DEFAULT_TOLERANCE_CENTS
 }
 
 fn default_mode() -> String {
@@ -216,7 +239,7 @@ impl Config {
     pub fn merge_with_args(&self, args: &Args) -> EffectiveConfig {
         EffectiveConfig {
             a4: args.a4.unwrap_or(self.a4),
-            tolerance: self.tolerance,
+            tolerance: args.tolerance.unwrap_or(self.tolerance),
             beep: args.beep || self.beep,
             quick_mode: args.quick || self.default_mode == "quick",
             resume: args.resume,
@@ -272,7 +295,7 @@ mod tests {
     fn test_default_config_values() {
         let config = Config::default();
         assert_eq!(config.a4, 440.0);
-        assert_eq!(config.tolerance, 5.0);
+        assert_eq!(config.tolerance, DEFAULT_TOLERANCE_CENTS);
         assert!(!config.beep);
         assert_eq!(config.default_mode, "concert");
         assert_eq!(config.stretch, StretchMode::Railsback);
@@ -281,7 +304,7 @@ mod tests {
     #[test]
     fn test_default_functions() {
         assert_eq!(default_a4(), 440.0);
-        assert_eq!(default_tolerance(), 5.0);
+        assert_eq!(default_tolerance(), 2.0);
         assert_eq!(default_mode(), "concert");
     }
 
@@ -296,13 +319,14 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
         let effective = config.merge_with_args(&args);
 
         assert_eq!(effective.a4, 440.0);
-        assert_eq!(effective.tolerance, 5.0);
+        assert_eq!(effective.tolerance, DEFAULT_TOLERANCE_CENTS);
         assert!(!effective.beep);
         assert!(!effective.quick_mode);
         assert!(!effective.resume);
@@ -319,6 +343,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
@@ -337,6 +362,7 @@ mod tests {
             beep: true,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
@@ -355,6 +381,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
@@ -376,6 +403,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
@@ -394,6 +422,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
@@ -415,6 +444,7 @@ mod tests {
             beep: false,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         };
@@ -464,7 +494,7 @@ mod tests {
 
         let config: Config = toml::from_str(toml).expect("Should deserialize");
         assert_eq!(config.a4, 442.0);
-        assert_eq!(config.tolerance, 5.0); // default
+        assert_eq!(config.tolerance, DEFAULT_TOLERANCE_CENTS); // default
         assert!(!config.beep); // default
         assert_eq!(config.default_mode, "concert"); // default
     }
@@ -480,7 +510,7 @@ mod tests {
 
         let config = Config::load_from(&missing);
         assert_eq!(config.a4, 440.0);
-        assert_eq!(config.tolerance, 5.0);
+        assert_eq!(config.tolerance, DEFAULT_TOLERANCE_CENTS);
     }
 
     #[test]
@@ -527,6 +557,7 @@ mod tests {
             beep,
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            tolerance: None,
             target_curve: None,
             profile: None,
         }
@@ -536,7 +567,7 @@ mod tests {
     fn empty_toml_is_all_defaults() {
         let config: Config = toml::from_str("").unwrap();
         assert_eq!(config.a4, 440.0);
-        assert_eq!(config.tolerance, 5.0);
+        assert_eq!(config.tolerance, DEFAULT_TOLERANCE_CENTS);
         assert!(!config.beep);
         assert_eq!(config.default_mode, "concert");
     }
@@ -697,5 +728,49 @@ mod max_deviation_tests {
         let effective = Config::default().merge_with_args(&args);
         assert_eq!(effective.profile_path, Some(PathBuf::from("saved.json")));
         assert!(effective.profile.is_none(), "main loads the file");
+    }
+}
+
+#[cfg(test)]
+mod tolerance_tests {
+    use super::*;
+
+    #[test]
+    fn test_default_tolerance_is_two_cents() {
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        assert_eq!(args.tolerance, None);
+        let effective = Config::default().merge_with_args(&args);
+        assert_eq!(effective.tolerance, 2.0);
+    }
+
+    #[test]
+    fn test_cli_tolerance_overrides_config() {
+        let args = Args::try_parse_from(["pianito", "--tolerance", "1.5"]).unwrap();
+        let config = Config {
+            tolerance: 5.0,
+            ..Config::default()
+        };
+        assert_eq!(config.merge_with_args(&args).tolerance, 1.5);
+    }
+
+    #[test]
+    fn test_config_tolerance_used_without_flag() {
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        let config = Config {
+            tolerance: 4.0,
+            ..Config::default()
+        };
+        assert_eq!(config.merge_with_args(&args).tolerance, 4.0);
+    }
+
+    #[test]
+    fn test_tolerance_out_of_range_is_rejected() {
+        for bad in ["0", "0.4", "51", "abc", "-2"] {
+            assert!(
+                Args::try_parse_from(["pianito", "--tolerance", bad]).is_err(),
+                "{} must be rejected",
+                bad
+            );
+        }
     }
 }

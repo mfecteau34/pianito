@@ -15,9 +15,11 @@ pub struct CompleteScreen {
     completed_notes: Vec<CompletedNote>,
     /// Average absolute deviation in cents.
     avg_deviation: f32,
-    /// Notes within tolerance (±5 cents).
+    /// In-tune tolerance in cents (`--tolerance`).
+    tolerance: f32,
+    /// Notes within tolerance.
     notes_in_tune: usize,
-    /// Notes with warning (±5-15 cents).
+    /// Notes beyond tolerance, up to `OUT_OF_TUNE_CENTS`.
     notes_warning: usize,
     /// Notes out of tune (>±15 cents).
     notes_out_of_tune: usize,
@@ -26,8 +28,14 @@ pub struct CompleteScreen {
 }
 
 impl CompleteScreen {
-    /// Create a new complete screen.
-    pub fn new(completed_notes: Vec<CompletedNote>) -> Self {
+    /// Beyond this many cents a note counts as out of tune (or beyond the
+    /// tolerance, if that is wider).
+    const OUT_OF_TUNE_CENTS: f32 = 15.0;
+
+    /// Create a new complete screen. `tolerance` is the in-tune zone the
+    /// session was tuned to, in cents.
+    pub fn new(completed_notes: Vec<CompletedNote>, tolerance: f32) -> Self {
+        let out_of_tune = Self::OUT_OF_TUNE_CENTS.max(tolerance);
         let avg_deviation = if completed_notes.is_empty() {
             0.0
         } else {
@@ -37,21 +45,22 @@ impl CompleteScreen {
 
         let notes_in_tune = completed_notes
             .iter()
-            .filter(|n| n.final_cents.abs() <= 5.0)
+            .filter(|n| n.final_cents.abs() <= tolerance)
             .count();
 
         let notes_warning = completed_notes
             .iter()
-            .filter(|n| n.final_cents.abs() > 5.0 && n.final_cents.abs() <= 15.0)
+            .filter(|n| n.final_cents.abs() > tolerance && n.final_cents.abs() <= out_of_tune)
             .count();
 
         let notes_out_of_tune = completed_notes
             .iter()
-            .filter(|n| n.final_cents.abs() > 15.0)
+            .filter(|n| n.final_cents.abs() > out_of_tune)
             .count();
 
         Self {
             completed_notes,
+            tolerance,
             avg_deviation,
             notes_in_tune,
             notes_warning,
@@ -154,9 +163,11 @@ impl Widget for &CompleteScreen {
         breakdown_block.render(breakdown_area, buf);
 
         if breakdown_inner.height >= 3 {
-            let in_tune_text = format!("● In tune (±5¢): {}", self.notes_in_tune);
-            let warning_text = format!("● Warning (±5-15¢): {}", self.notes_warning);
-            let out_text = format!("● Out of tune (>±15¢): {}", self.notes_out_of_tune);
+            let tol = format_cents(self.tolerance);
+            let out = format_cents(CompleteScreen::OUT_OF_TUNE_CENTS.max(self.tolerance));
+            let in_tune_text = format!("● In tune (±{}¢): {}", tol, self.notes_in_tune);
+            let warning_text = format!("● Warning (±{}-{}¢): {}", tol, out, self.notes_warning);
+            let out_text = format!("● Out of tune (>±{}¢): {}", out, self.notes_out_of_tune);
 
             buf.set_string(
                 breakdown_inner.x + 2,
@@ -188,5 +199,81 @@ impl Widget for &CompleteScreen {
             .style(Theme::muted())
             .alignment(Alignment::Center);
         help.render(chunks[5], buf);
+    }
+}
+/// `2`, or `1.5` when the value isn't a whole number of cents.
+fn format_cents(cents: f32) -> String {
+    if (cents - cents.round()).abs() < 0.05 {
+        format!("{:.0}", cents)
+    } else {
+        format!("{:.1}", cents)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn notes(cents: &[f32]) -> Vec<CompletedNote> {
+        cents
+            .iter()
+            .map(|&c| CompletedNote {
+                note: "A4".to_string(),
+                midi: 69,
+                final_cents: c,
+                timestamp: Utc::now(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_breakdown_follows_the_tolerance() {
+        let all = [0.5, -1.8, 3.0, -4.9, 12.0, 20.0];
+        let two = CompleteScreen::new(notes(&all), 2.0);
+        assert_eq!(
+            (two.notes_in_tune, two.notes_warning, two.notes_out_of_tune),
+            (2, 3, 1)
+        );
+        let five = CompleteScreen::new(notes(&all), 5.0);
+        assert_eq!(
+            (
+                five.notes_in_tune,
+                five.notes_warning,
+                five.notes_out_of_tune
+            ),
+            (4, 1, 1)
+        );
+    }
+
+    #[test]
+    fn test_tolerance_wider_than_out_of_tune_band_leaves_no_gap() {
+        let screen = CompleteScreen::new(notes(&[18.0, 25.0]), 20.0);
+        assert_eq!(
+            (
+                screen.notes_in_tune,
+                screen.notes_warning,
+                screen.notes_out_of_tune
+            ),
+            (1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn test_breakdown_labels_show_the_tolerance() {
+        let screen = CompleteScreen::new(notes(&[0.5]), 2.0);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        (&screen).render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("In tune (±2¢): 1"), "{}", text);
+        assert!(text.contains("Warning (±2-15¢): 0"), "{}", text);
     }
 }
