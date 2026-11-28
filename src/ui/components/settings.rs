@@ -86,7 +86,7 @@ const LABEL_WIDTH: usize = 15;
 const SOURCE_WIDTH: usize = 17;
 
 /// Footer under the rows.
-const FOOTER: &str = "Read-only: set with CLI flags or the config file.  [O] or [Esc] Close";
+const FOOTER: &str = "Set with CLI flags; saved in the tuning file.  [O] or [Esc] Close";
 
 /// Widest the popup gets on a large terminal.
 const MAX_POPUP_WIDTH: u16 = 110;

@@ -78,6 +78,13 @@ pub struct ModeSelectScreen {
     selected: SelectedMode,
     /// Configured A4 reference, shown in the Concert Pitch entry.
     a4: f32,
+    /// One-line summary of the open tuning file's unfinished tuning: adds
+    /// a "Resume tuning" entry at the top of the menu.
+    resume: Option<String>,
+    /// Whether that entry is the selected one.
+    resume_selected: bool,
+    /// Name of the open tuning file, shown in the title.
+    file_name: Option<String>,
 }
 
 impl ModeSelectScreen {
@@ -86,7 +93,27 @@ impl ModeSelectScreen {
         Self {
             selected: SelectedMode::default(),
             a4: 440.0,
+            resume: None,
+            resume_selected: false,
+            file_name: None,
         }
+    }
+
+    /// Offer (`Some(summary)`) or withdraw the "Resume tuning" entry. When
+    /// offered it is preselected: it is what an unfinished tuning wants.
+    pub fn set_resume(&mut self, resume: Option<String>) {
+        self.resume_selected = resume.is_some();
+        self.resume = resume;
+    }
+
+    /// Whether "Resume tuning" is the selected entry.
+    pub fn is_resume_selected(&self) -> bool {
+        self.resume_selected && self.resume.is_some()
+    }
+
+    /// Name of the open tuning file, for the title.
+    pub fn set_file_name(&mut self, name: Option<String>) {
+        self.file_name = name;
     }
 
     /// Set the A4 reference shown in the Concert Pitch entry.
@@ -102,21 +129,43 @@ impl ModeSelectScreen {
     /// Preselect a mode (used to honor the configured default mode).
     pub fn select(&mut self, mode: SelectedMode) {
         self.selected = mode;
+        self.resume_selected = false;
     }
 
-    /// Select the next mode.
+    /// Select the next entry.
     pub fn next(&mut self) {
+        if self.is_resume_selected() {
+            self.resume_selected = false;
+            self.selected = SelectedMode::QuickTune;
+            return;
+        }
         self.selected = match self.selected {
             SelectedMode::QuickTune => SelectedMode::ConcertPitch,
             SelectedMode::ConcertPitch => SelectedMode::Profile,
-            SelectedMode::Profile => SelectedMode::QuickTune,
+            SelectedMode::Profile => {
+                if self.resume.is_some() {
+                    self.resume_selected = true;
+                }
+                SelectedMode::QuickTune
+            }
         };
     }
 
-    /// Select the previous mode.
+    /// Select the previous entry.
     pub fn prev(&mut self) {
+        if self.is_resume_selected() {
+            self.resume_selected = false;
+            self.selected = SelectedMode::Profile;
+            return;
+        }
         self.selected = match self.selected {
-            SelectedMode::QuickTune => SelectedMode::Profile,
+            SelectedMode::QuickTune => {
+                if self.resume.is_some() {
+                    self.resume_selected = true;
+                    return;
+                }
+                SelectedMode::Profile
+            }
             SelectedMode::ConcertPitch => SelectedMode::QuickTune,
             SelectedMode::Profile => SelectedMode::ConcertPitch,
         };
@@ -135,7 +184,10 @@ impl Widget for &ModeSelectScreen {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(" pianito - Piano Tuner ")
+            .title(match &self.file_name {
+                Some(name) => format!(" pianito - {} ", name),
+                None => " pianito - Piano Tuner ".to_string(),
+            })
             .title_style(Theme::title());
 
         let inner = block.inner(area);
@@ -147,12 +199,48 @@ impl Widget for &ModeSelectScreen {
             return;
         }
 
-        // Layout: title area, mode options, help text
+        // Entries: "Resume tuning" first when offered, then the modes.
+        let mut entries: Vec<(String, String, bool)> = Vec::new();
+        if let Some(summary) = &self.resume {
+            entries.push((
+                "Resume tuning".to_string(),
+                summary.clone(),
+                self.is_resume_selected(),
+            ));
+        }
+        for mode in [
+            SelectedMode::QuickTune,
+            SelectedMode::ConcertPitch,
+            SelectedMode::Profile,
+        ] {
+            entries.push((
+                mode.title(self.a4),
+                mode.description(self.a4),
+                !self.is_resume_selected() && mode == self.selected,
+            ));
+        }
+        let n = entries.len() as u16;
+
+        // Layout: title, mode options, help text. The roomiest that fits:
+        // two description lines and a gap between boxes, then no gap, then
+        // one description line.
+        // Title (1 row) and help (1 row) around the options.
+        let available = inner.height.saturating_sub(2);
+        let (option_height, gap, spacer) = [
+            (5u16, 1u16, 1u16),
+            (5, 0, 1),
+            (5, 0, 0),
+            (4, 1, 1),
+            (4, 0, 0),
+        ]
+        .into_iter()
+        .find(|&(h, g, s)| n * h + (n - 1) * g + s <= available)
+        .unwrap_or((4, 0, 0));
         let chunks = Layout::vertical([
-            Constraint::Length(1), // Title
-            Constraint::Length(1), // Spacer
-            Constraint::Min(8),    // Mode options
-            Constraint::Length(3), // Help text
+            Constraint::Length(1),      // Title
+            Constraint::Length(spacer), // Spacer
+            Constraint::Min(4),         // Mode options
+            Constraint::Length(1),      // Help text
         ])
         .split(inner);
 
@@ -162,46 +250,37 @@ impl Widget for &ModeSelectScreen {
             .alignment(Alignment::Center);
         title.render(chunks[0], buf);
 
-        // Mode options
-        let modes = [
-            SelectedMode::QuickTune,
-            SelectedMode::ConcertPitch,
-            SelectedMode::Profile,
-        ];
         let options_area = chunks[2];
-        // Two description lines when the three boxes fit with them (a
-        // stock 80x24 terminal does), else one.
-        let option_height = if options_area.height >= 3 * 5 + 2 {
-            5
-        } else {
-            4
-        };
-
-        for (i, mode) in modes.iter().enumerate() {
-            let is_selected = *mode == self.selected;
-            let y_offset = i as u16 * (option_height + 1);
-
+        for (i, (title, description, is_selected)) in entries.iter().enumerate() {
+            let y_offset = i as u16 * (option_height + gap);
             if y_offset + option_height > options_area.height {
                 break;
             }
-
             let option_area = Rect {
                 x: options_area.x + 2,
                 y: options_area.y + y_offset,
                 width: options_area.width.saturating_sub(4),
                 height: option_height,
             };
-
-            render_mode_option(*mode, is_selected, self.a4, option_area, buf);
+            render_mode_option(title, description, *is_selected, option_area, buf);
         }
 
         // Help text at bottom
-        let help_text = format!(
-            "{} Navigate  {} Select  {} Quit",
-            Shortcuts::ARROWS,
-            Shortcuts::ENTER,
-            Shortcuts::QUIT
-        );
+        let help_text = if self.file_name.is_some() {
+            format!(
+                "{} Navigate  {} Select  [Esc] Tuning files  {} Quit",
+                Shortcuts::ARROWS,
+                Shortcuts::ENTER,
+                Shortcuts::QUIT
+            )
+        } else {
+            format!(
+                "{} Navigate  {} Select  {} Quit",
+                Shortcuts::ARROWS,
+                Shortcuts::ENTER,
+                Shortcuts::QUIT
+            )
+        };
         let help = Paragraph::new(help_text)
             .style(Theme::muted())
             .alignment(Alignment::Center);
@@ -210,9 +289,9 @@ impl Widget for &ModeSelectScreen {
 }
 
 fn render_mode_option(
-    mode: SelectedMode,
+    title: &str,
+    description: &str,
     is_selected: bool,
-    a4: f32,
     area: Rect,
     buf: &mut Buffer,
 ) {
@@ -236,7 +315,7 @@ fn render_mode_option(
     }
 
     // Title line
-    let title_line = format!("{}{}", prefix, mode.title(a4));
+    let title_line = format!("{}{}", prefix, title);
     buf.set_string(
         inner.x,
         inner.y,
@@ -249,10 +328,7 @@ fn render_mode_option(
     if inner.height >= 2 && inner.width > 4 {
         let width = inner.width.saturating_sub(2) as usize;
         let max_lines = inner.height.saturating_sub(1) as usize;
-        for (i, line) in wrap_words(&mode.description(a4), width, max_lines)
-            .iter()
-            .enumerate()
-        {
+        for (i, line) in wrap_words(description, width, max_lines).iter().enumerate() {
             buf.set_string(inner.x + 2, inner.y + 1 + i as u16, line, Theme::muted());
         }
     }
@@ -341,6 +417,52 @@ mod tests {
             SelectedMode::ConcertPitch.title(440.0),
             "Concert Pitch (A4 = 440 Hz)"
         );
+    }
+
+    #[test]
+    fn test_resume_entry_is_preselected_and_navigable() {
+        let mut screen = ModeSelectScreen::new();
+        screen.set_resume(Some("Concert, 12/88 done".into()));
+        assert!(screen.is_resume_selected());
+        screen.next();
+        assert!(!screen.is_resume_selected());
+        assert_eq!(screen.selected(), SelectedMode::QuickTune);
+        screen.prev();
+        assert!(screen.is_resume_selected());
+        screen.prev();
+        assert_eq!(screen.selected(), SelectedMode::Profile);
+        screen.set_resume(None);
+        assert!(!screen.is_resume_selected());
+        screen.select(SelectedMode::QuickTune);
+        screen.prev();
+        assert_eq!(screen.selected(), SelectedMode::Profile, "no resume: wraps");
+    }
+
+    #[test]
+    fn test_four_entries_fit_at_80x24_without_cutting_text() {
+        let mut screen = ModeSelectScreen::new();
+        screen.set_resume(Some("Concert Pitch, note C5, 30/88 done".into()));
+        screen.set_file_name(Some("Étude salon".into()));
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        (&screen).render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("Étude salon"), "{text}");
+        assert!(
+            text.contains("Resume tuning") && text.contains("30/88 done"),
+            "{text}"
+        );
+        assert!(text.contains("temperament octave."), "{text}");
+        assert!(text.contains("[Esc] Tuning files"), "{text}");
+        assert!(!text.contains('…'), "{text}");
     }
 
     #[test]

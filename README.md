@@ -102,10 +102,10 @@ every desktop distro; `sudo apt install libasound2` if it isn't).
 ### Interactive tuning
 
 ```bash
-# Start interactive tuning (opens the mode-select menu)
+# Start interactive tuning (opens the tuning-file list)
 pianito
 
-# Resume an interrupted session
+# Resume the last tuning file's interrupted tuning
 pianito --resume
 
 # Tune to A4 = 442 Hz with a lock beep
@@ -144,8 +144,8 @@ Flags:
   falls back to Railsback. Profile Piano still works, and tunes to the curve
   fitted from the profile it has just made (or refuses, if that profile has
   too few notes to fit). The profiling needle shows Railsback meanwhile, as
-  the curve can't exist until the profile does. `--resume` stops before the
-  interface if the session's curve can't be rebuilt.
+  the curve can't exist until the profile does. `--resume` doesn't resume
+  (and says why) if the session's curve can't be rebuilt.
   `register` and `wide` also refuse a fitted curve no piano would want:
   one that steps down from a key to the next, puts A0 below -70 cents or C8
   above +70 cents (a bad profile, e.g. a string left unmuted). Past C7,
@@ -192,6 +192,37 @@ Flags:
   held flat past the ends. Values are used as given, so a non-zero A4 moves
   A4 off `--a4`. A file that can't be read stops pianito before it starts.
 
+### Tuning files
+
+pianito opens on a list of **tuning files**, one per piano (or per job).
+Each has a name and a free-text description (several lines: make, model,
+serial number, owner, piano type...), and keeps every setting its last
+session used: A4, tolerance, max deviation, stretch mode, beep, default mode,
+a **copy** of the `--target-curve` file (so moving or editing the original
+changes nothing) and a link to the piano's profile.
+
+- `↑/↓` select, `Enter` open, `N` new, `E` edit the name and description,
+  `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
+  between the name and the description, `Enter` starts a new line in the
+  description, `Ctrl+S` (or `F2`) saves, `Esc` cancels.
+- Opening a file restores its settings and profile, then shows the usual
+  menu. If the file has an unfinished tuning, a **Resume tuning** entry
+  comes first. `Esc` in the menu goes back to the list.
+- Options given on the command line replace the file's settings **and are
+  saved into it**, so you only type them once. A new file starts from the
+  config file and the options given. To switch something off again:
+  `--no-beep`, `--no-quick`, `--no-target-curve`, `--no-profile`.
+- A profile made with Profile Piano is linked to the open file
+  automatically. A linked profile that can't be found is reported; with
+  `--stretch profile`, `register` or `wide`, tuning is then refused.
+- Deleting a tuning file keeps its profiles and sessions.
+- `--resume` opens the most recently used tuning file and resumes its
+  unfinished tuning right away.
+
+Tuning files are JSON files in the pianito data directory
+(`~/.local/share/pianito/tuning-files/` on Linux,
+`~/Library/Application Support/pianito/tuning-files/` on macOS).
+
 ### Keyboard controls
 
 | Key | Action |
@@ -201,10 +232,12 @@ Flags:
 | `Space` | Confirm current step / note |
 | `B` | Back to previous step / note |
 | `P` | Toggle piano progress display |
+| `N` / `E` / `D` | Tuning-file list: new / edit / delete (confirm with `Y`) |
+| `Ctrl+S` | Tuning-file form: save |
 | `?` | Toggle the help overlay |
 | `O` | Show the settings in use (A4, tolerance, stretch, target curve, profile, audio input...); `O` or `Esc` closes it |
 | `S` | Skip current note (on the Quick Tune calibration screen: skip calibration, use the configured A4 reference) |
-| `Q` / `Esc` | Quit (progress is saved after each confirmed note) |
+| `Q` / `Esc` | Quit (progress is saved after each confirmed note); in the menu, `Esc` goes back to the tuning files |
 
 Reference tones are played with the `pianito reference` subcommand, not from
 the tuning screen.

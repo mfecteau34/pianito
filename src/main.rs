@@ -15,6 +15,7 @@ use pianito::tuning::profile::PianoProfile;
 use pianito::tuning::session::Session;
 use pianito::tuning::stretch::{StretchCurve, StretchMode};
 use pianito::tuning::temperament::Temperament;
+use pianito::tuning::tuning_file::{ProfileRef, SettingOverrides, StoredCurve, TuningFileStore};
 use pianito::ui::{self, App};
 
 /// Load a `--profile` file and check, before the TUI starts, that the stretch
@@ -35,16 +36,37 @@ fn load_cli_profile(path: &std::path::Path, stretch: StretchMode) -> anyhow::Res
     Ok(profile)
 }
 
+/// The command-line settings for the tuning files, with `--target-curve`
+/// read (a copy goes into the file) and `--profile` loaded, both checked
+/// before the TUI starts.
+fn cli_overrides(args: &Args) -> anyhow::Result<SettingOverrides> {
+    use anyhow::Context;
+    let mut overrides = args.setting_overrides();
+    if let Some(path) = &args.target_curve {
+        overrides.target_curve = Some(StoredCurve::from_file(path)?);
+    }
+    if let Some(path) = &args.profile {
+        // With an explicit --stretch, check the fit now; otherwise the
+        // tuning file's stretch decides, and the app blocks tuning (with
+        // the reason) if that mode can't use the profile.
+        let profile = match args.stretch {
+            Some(stretch) => load_cli_profile(path, stretch)?,
+            None => PianoProfile::load(path)
+                .with_context(|| format!("cannot read profile {}", path.display()))?,
+        };
+        let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        overrides.profile = Some(ProfileRef {
+            path: absolute.display().to_string(),
+            id: profile.id,
+        });
+    }
+    Ok(overrides)
+}
+
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let config = Config::load();
-    let mut effective = config.merge_with_args(&args);
-    if let Some(path) = &effective.target_curve_path {
-        effective.target_curve = Some(StretchCurve::from_file(path)?);
-    }
-    if let Some(path) = &effective.profile_path {
-        effective.profile = Some(load_cli_profile(path, effective.stretch)?);
-    }
+    let effective = config.merge_with_args(&args);
 
     match args.command {
         Some(Command::Analyze { file }) => analyze_file(&file, effective.a4)?,
@@ -53,7 +75,10 @@ fn main() -> anyhow::Result<()> {
         }
         Some(Command::History) => show_history()?,
         Some(Command::Reset) => reset_sessions()?,
-        None => run_interactive(effective)?,
+        None => {
+            let overrides = cli_overrides(&args)?;
+            run_interactive(&config, overrides, args.resume)?
+        }
     }
 
     Ok(())
@@ -235,8 +260,13 @@ fn reset_sessions() -> anyhow::Result<()> {
 /// stays a clean seam for #32's hero-screen animations to build on.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667); // ~60fps
 
-/// Run the interactive tuning application.
-fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<()> {
+/// Run the interactive tuning application: start on the tuning-file list
+/// (or, with `--resume`, straight into the last file's unfinished tuning).
+fn run_interactive(
+    config: &Config,
+    overrides: SettingOverrides,
+    resume: bool,
+) -> anyhow::Result<()> {
     // Initialize audio capture. `mic` is kept alive for the whole function
     // (it owns the cpal stream); the pitch worker below reads through a
     // `MicReader` handle instead, since `cpal::Stream` can't move to another
@@ -252,49 +282,28 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
 
     let sample_rate = mic.sample_rate();
 
-    // Create or resume app
-    let mut app = if config.resume {
-        match Session::load_recent()? {
-            Some(session) => {
-                println!(
-                    "Resuming session from {}...",
-                    session.created_at.format("%Y-%m-%d %H:%M")
-                );
-                std::thread::sleep(Duration::from_millis(500));
-                let app = App::with_session(session, &config);
-                if let Some(reason) = app.stretch_error() {
-                    anyhow::bail!("cannot resume this session: {}", reason);
-                }
-                app
-            }
-            None => {
-                println!("No incomplete session found. Starting new session.");
-                std::thread::sleep(Duration::from_millis(500));
-                App::with_config(&config)
+    let store = TuningFileStore::user()
+        .ok_or_else(|| anyhow::anyhow!("could not determine the pianito data directory"))?;
+    let mut app = App::with_tuning_files(store, config.base_settings(), overrides);
+    if resume {
+        match app.resume_last() {
+            Ok(()) => {}
+            Err(reason) => {
+                println!("Nothing resumed: {}.", reason);
+                std::thread::sleep(Duration::from_millis(800));
             }
         }
-    } else {
-        App::with_config(&config)
-    };
+    }
     // Drives the partial analyzer's register window (issue #22); must match
     // the real device rate, not the `App::new` placeholder.
     app.set_sample_rate(sample_rate);
     app.set_input_device(mic.device_name());
 
-    // Audio output for the lock beep (config/--beep). Opened before the TUI
-    // so a missing output device degrades to a status-line warning instead
-    // of failing mid-session.
-    let beep_output = if config.beep {
-        match AudioOutput::new() {
-            Ok(output) => Some(output),
-            Err(e) => {
-                app.set_audio_warning(format!("Beep disabled (no audio output): {}", e));
-                None
-            }
-        }
-    } else {
-        None
-    };
+    // Audio output for the lock beep, opened the first time a tuning file
+    // with the beep on is open; a missing output device degrades to a
+    // status-line warning instead of failing mid-session.
+    let mut beep_output: Option<AudioOutput> = None;
+    let mut beep_tried = false;
 
     // NOTE: restore the terminal before the default panic handler runs,
     // otherwise the panic message prints into the vanishing alternate screen
@@ -312,11 +321,26 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
     // them on its own dedicated thread and delivers results over a channel,
     // so this loop's render cadence no longer waits on detection.
     // `--max-deviation` above 200 c widens the guided search to match.
-    let worker = PitchWorker::spawn_with_band(mic.reader(), config.max_deviation);
+    // The band follows the open tuning file's --max-deviation: the worker is
+    // restarted when it changes.
+    let mut band = app.max_deviation();
+    let mut worker = PitchWorker::spawn_with_band(mic.reader(), band);
 
     let result = 'tick: loop {
         let now = Instant::now();
         let tick_deadline = now + FRAME_INTERVAL;
+
+        if app.max_deviation() != band {
+            band = app.max_deviation();
+            worker = PitchWorker::spawn_with_band(mic.reader(), band);
+        }
+        if app.beep_enabled() && !beep_tried {
+            beep_tried = true;
+            match AudioOutput::new() {
+                Ok(output) => beep_output = Some(output),
+                Err(e) => app.set_audio_warning(format!("Beep disabled (no audio output): {}", e)),
+            }
+        }
 
         if let Some(output) = &beep_output {
             if let Some(err) = output.take_error() {
@@ -367,7 +391,7 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
         app.tick(now);
 
         // Lock beep: the app requests at most one per strike
-        if app.take_beep() {
+        if app.take_beep() && app.beep_enabled() {
             if let Some(output) = &beep_output {
                 // Short 1 kHz blip - clearly a beep, not a piano partial
                 let _ = output.play_sine(1000.0, 0.08);
@@ -394,8 +418,8 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
             }
             match ui::poll_event(remaining) {
                 Ok(Some(event)) => {
-                    if let Some(key) = ui::is_key_press(&event) {
-                        app.handle_key(key);
+                    if let Some(key) = ui::key_press_event(&event) {
+                        app.handle_key_event(key);
                     }
                 }
                 Ok(None) => break, // timed out: no more events this tick

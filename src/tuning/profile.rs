@@ -248,6 +248,11 @@ impl PianoProfile {
     }
 
     /// Get the path for this profile's file.
+    /// Where [`Self::save`] writes this profile.
+    pub fn saved_path(&self) -> Option<PathBuf> {
+        self.profile_path()
+    }
+
     fn profile_path(&self) -> Option<PathBuf> {
         Self::profiles_dir().map(|dir| {
             let safe_id = self.id.replace(':', "-");

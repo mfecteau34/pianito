@@ -17,21 +17,30 @@ pub struct Args {
     #[command(subcommand)]
     pub command: Option<Command>,
 
-    /// Resume interrupted session.
+    /// Open the most recently used tuning file and resume its unfinished
+    /// tuning right away.
     #[arg(long)]
     pub resume: bool,
 
     /// Start with Quick Tune preselected (tune relative to current pitch center).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_quick")]
     pub quick: bool,
+
+    /// Preselect Concert Pitch again in a tuning file saved with --quick.
+    #[arg(long)]
+    pub no_quick: bool,
 
     /// Custom A4 reference frequency in Hz.
     #[arg(long)]
     pub a4: Option<f32>,
 
     /// Beep once when a note locks into the in-tune zone.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_beep")]
     pub beep: bool,
+
+    /// Turn the lock beep off (in a tuning file saved with --beep).
+    #[arg(long)]
+    pub no_beep: bool,
 
     /// How piano stretch is applied to tuning targets.
     #[arg(long, value_enum)]
@@ -43,13 +52,8 @@ pub struct Args {
     /// previous key, still ringing after you move on, off the needle; raise
     /// it, up to 400, for a piano whose strings sit further than 2 semitones
     /// from their targets.
-    #[arg(
-        long,
-        value_name = "CENTS",
-        default_value_t = DEFAULT_MAX_DEVIATION_CENTS,
-        value_parser = parse_max_deviation
-    )]
-    pub max_deviation: f32,
+    #[arg(long, value_name = "CENTS", value_parser = parse_max_deviation)]
+    pub max_deviation: Option<f32>,
 
     /// Width of the in-tune zone, in cents either side of the target
     /// (0.5-50; default 2, or `tolerance` in the config file). Drives the
@@ -61,14 +65,51 @@ pub struct Args {
     /// Tune to a target curve read from FILE instead of the stretch mode:
     /// one `note, cents` line per key (cents from equal temperament; keys
     /// left out are interpolated). See the README for the format.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "no_target_curve")]
     pub target_curve: Option<PathBuf>,
+
+    /// Stop using the target curve saved in the tuning file (back to
+    /// --stretch).
+    #[arg(long)]
+    pub no_target_curve: bool,
 
     /// Load a saved profile (a JSON file from the profiles folder) so
     /// `--stretch profile`, `register` or `wide` can use it without
     /// profiling again.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "no_profile")]
     pub profile: Option<PathBuf>,
+
+    /// Unlink the profile saved in the tuning file.
+    #[arg(long)]
+    pub no_profile: bool,
+}
+
+impl Args {
+    /// The settings given on the command line, to replace (and be saved
+    /// into) a tuning file's. The target curve and profile are read by
+    /// `main` and filled in there.
+    pub fn setting_overrides(&self) -> crate::tuning::tuning_file::SettingOverrides {
+        crate::tuning::tuning_file::SettingOverrides {
+            a4: self.a4,
+            tolerance: self.tolerance,
+            max_deviation: self.max_deviation,
+            stretch: self.stretch,
+            beep: match (self.beep, self.no_beep) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
+            quick_mode: match (self.quick, self.no_quick) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
+            target_curve: None,
+            clear_target_curve: self.no_target_curve,
+            profile: None,
+            clear_profile: self.no_profile,
+        }
+    }
 }
 
 /// Default for `--max-deviation`: the guided search's default reach
@@ -235,16 +276,31 @@ impl Config {
         Ok(())
     }
 
+    /// The settings a new tuning file starts from: this config (and the
+    /// built-in defaults), before any command-line option.
+    pub fn base_settings(&self) -> crate::tuning::tuning_file::TuningSettings {
+        crate::tuning::tuning_file::TuningSettings {
+            a4: self.a4,
+            tolerance: self.tolerance,
+            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            stretch: self.stretch,
+            beep: self.beep,
+            quick_mode: self.default_mode == "quick",
+            target_curve: None,
+            profile: None,
+        }
+    }
+
     /// Merge CLI args with config, returning effective settings.
     pub fn merge_with_args(&self, args: &Args) -> EffectiveConfig {
         EffectiveConfig {
             a4: args.a4.unwrap_or(self.a4),
             tolerance: args.tolerance.unwrap_or(self.tolerance),
-            beep: args.beep || self.beep,
-            quick_mode: args.quick || self.default_mode == "quick",
+            beep: (args.beep || self.beep) && !args.no_beep,
+            quick_mode: (args.quick || self.default_mode == "quick") && !args.no_quick,
             resume: args.resume,
             stretch: args.stretch.unwrap_or(self.stretch),
-            max_deviation: args.max_deviation,
+            max_deviation: args.max_deviation.unwrap_or(DEFAULT_MAX_DEVIATION_CENTS),
             target_curve_path: args.target_curve.clone(),
             target_curve: None,
             profile_path: args.profile.clone(),
@@ -318,8 +374,12 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -342,8 +402,12 @@ mod tests {
             a4: Some(442.0),
             beep: false,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -361,8 +425,12 @@ mod tests {
             a4: None,
             beep: true,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -380,8 +448,12 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -402,8 +474,12 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -421,8 +497,12 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -443,8 +523,12 @@ mod tests {
             a4: None,
             beep: false,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         };
@@ -556,8 +640,12 @@ mod tests {
             a4,
             beep,
             stretch: None,
-            max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            max_deviation: None,
             tolerance: None,
+            no_beep: false,
+            no_quick: false,
+            no_target_curve: false,
+            no_profile: false,
             target_curve: None,
             profile: None,
         }
@@ -691,7 +779,7 @@ mod max_deviation_tests {
     #[test]
     fn defaults_to_the_guided_search_reach() {
         let args = Args::try_parse_from(["pianito"]).unwrap();
-        assert_eq!(args.max_deviation, DEFAULT_MAX_DEVIATION_CENTS);
+        assert_eq!(args.max_deviation, None);
         let effective = Config::default().merge_with_args(&args);
         assert_eq!(effective.max_deviation, 200.0);
     }
@@ -699,9 +787,9 @@ mod max_deviation_tests {
     #[test]
     fn accepts_a_wider_window_for_an_out_of_tune_piano() {
         let args = Args::try_parse_from(["pianito", "--max-deviation", "400"]).unwrap();
-        assert_eq!(args.max_deviation, 400.0);
+        assert_eq!(args.max_deviation, Some(400.0));
         let args = Args::try_parse_from(["pianito", "--max-deviation", "80"]).unwrap();
-        assert_eq!(args.max_deviation, 80.0);
+        assert_eq!(args.max_deviation, Some(80.0));
     }
 
     #[test]
@@ -772,5 +860,65 @@ mod tolerance_tests {
                 bad
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+
+    #[test]
+    fn test_only_given_options_become_overrides() {
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        assert!(args.setting_overrides().is_empty());
+        let args = Args::try_parse_from([
+            "pianito",
+            "--tolerance",
+            "3",
+            "--max-deviation",
+            "80",
+            "--stretch",
+            "register",
+            "--no-beep",
+            "--quick",
+            "--no-target-curve",
+        ])
+        .unwrap();
+        let o = args.setting_overrides();
+        assert_eq!(o.tolerance, Some(3.0));
+        assert_eq!(o.max_deviation, Some(80.0));
+        assert_eq!(o.stretch, Some(StretchMode::Register));
+        assert_eq!(o.beep, Some(false));
+        assert_eq!(o.quick_mode, Some(true));
+        assert!(o.clear_target_curve && !o.clear_profile);
+        assert_eq!(o.a4, None);
+    }
+
+    #[test]
+    fn test_on_and_off_flags_conflict() {
+        assert!(Args::try_parse_from(["pianito", "--beep", "--no-beep"]).is_err());
+        assert!(
+            Args::try_parse_from(["pianito", "--target-curve", "a.csv", "--no-target-curve"])
+                .is_err()
+        );
+        assert!(Args::try_parse_from(["pianito", "--profile", "p.json", "--no-profile"]).is_err());
+    }
+
+    #[test]
+    fn test_base_settings_come_from_the_config() {
+        let config = Config {
+            a4: 442.0,
+            tolerance: 4.0,
+            beep: true,
+            default_mode: "quick".into(),
+            stretch: StretchMode::Off,
+        };
+        let s = config.base_settings();
+        assert_eq!(
+            (s.a4, s.tolerance, s.beep, s.quick_mode),
+            (442.0, 4.0, true, true)
+        );
+        assert_eq!(s.stretch, StretchMode::Off);
+        assert_eq!(s.max_deviation, DEFAULT_MAX_DEVIATION_CENTS);
     }
 }

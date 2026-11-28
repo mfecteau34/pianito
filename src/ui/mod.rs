@@ -54,6 +54,16 @@ pub fn poll_event(timeout: std::time::Duration) -> io::Result<Option<Event>> {
     }
 }
 
+/// The key event of a key press, with its modifiers (for Ctrl+S).
+pub fn key_press_event(event: &Event) -> Option<crossterm::event::KeyEvent> {
+    if let Event::Key(key) = event {
+        if key.kind == KeyEventKind::Press {
+            return Some(*key);
+        }
+    }
+    None
+}
+
 /// Check if a key event is a press (not release).
 pub fn is_key_press(event: &Event) -> Option<KeyCode> {
     if let Event::Key(key) = event {

@@ -8,6 +8,7 @@ pub mod profile;
 pub mod session;
 pub mod stretch;
 pub mod temperament;
+pub mod tuning_file;
 
 pub use flow::{CurrentNote, TuningFlow};
 pub use notes::{Note, NOTES, NOTE_COUNT};

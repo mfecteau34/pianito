@@ -94,6 +94,11 @@ pub struct Session {
     /// those.
     #[serde(default)]
     pub profile_id: Option<String>,
+    /// ID of the tuning file this session belongs to, so it can be resumed
+    /// from that file's menu. `None` for sessions started without one
+    /// (and saved before tuning files existed).
+    #[serde(default)]
+    pub tuning_file_id: Option<String>,
 }
 
 impl Session {
@@ -111,6 +116,7 @@ impl Session {
             created_at: now,
             updated_at: now,
             profile_id: None,
+            tuning_file_id: None,
         }
     }
 
@@ -194,6 +200,18 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// The most recently updated unfinished session of tuning file
+    /// `file_id`, among `sessions`.
+    pub fn latest_unfinished_for<'a>(
+        sessions: &'a [Session],
+        file_id: &str,
+    ) -> Option<&'a Session> {
+        sessions
+            .iter()
+            .filter(|s| !s.is_complete() && s.tuning_file_id.as_deref() == Some(file_id))
+            .max_by_key(|s| s.updated_at)
     }
 
     /// Load the most recent incomplete session.

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use clap::ValueEnum;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{layout::Rect, widgets::Paragraph, Frame};
 
 use crate::audio::{PartialAnalyzer, PitchDetector, SilenceWatchdog};
@@ -14,11 +14,16 @@ use crate::tuning::profile::PianoProfile;
 use crate::tuning::session::{Session, TuningMode};
 use crate::tuning::stretch::{StretchCurve, StretchMode};
 use crate::tuning::temperament::Temperament;
+use crate::tuning::tuning_file::{
+    ProfileRef, SettingOverrides, TuningFile, TuningFileStore, TuningSettings,
+};
 
 use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
-    mode_select::SelectedMode, CalibrationScreen, CompleteScreen, ModeSelectScreen,
-    ProfilingScreen, TuningScreen,
+    files::{FileEntry, FilesAction},
+    mode_select::SelectedMode,
+    CalibrationScreen, CompleteScreen, FilesScreen, ModeSelectScreen, ProfilingScreen,
+    TuningScreen,
 };
 use super::status::{Severity, StatusId, StatusQueue};
 use super::theme::Theme;
@@ -26,6 +31,8 @@ use super::theme::Theme;
 /// Application screen state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
+    /// Start screen: the list of tuning files.
+    Files,
     /// Mode selection screen.
     ModeSelect,
     /// Calibration (for quick tune).
@@ -140,6 +147,23 @@ pub struct App {
     /// flag is cleared whenever the note or step changes, so a fresh reading
     /// is judged on its own.
     out_of_tolerance_confirmed: bool,
+    /// Where tuning files are kept; `None` runs without them (straight to
+    /// the menu, as before tuning files existed).
+    store: Option<TuningFileStore>,
+    /// The start screen.
+    files: FilesScreen,
+    /// Settings given on the command line: replace each opened file's own,
+    /// and are saved into it.
+    overrides: SettingOverrides,
+    /// Settings a new tuning file starts from (config file and defaults).
+    base_settings: Option<TuningSettings>,
+    /// The open tuning file.
+    current_file: Option<TuningFile>,
+    /// The open file's unfinished session, offered as "Resume tuning".
+    resumable: Option<Session>,
+    /// Sessions to look in instead of the user's saved ones (tests only).
+    #[cfg(test)]
+    test_sessions: Vec<Session>,
 }
 
 impl App {
@@ -184,6 +208,14 @@ impl App {
             sample_rate: Self::DEFAULT_SAMPLE_RATE,
             partial_analyzer: PartialAnalyzer::new(Self::DEFAULT_SAMPLE_RATE),
             out_of_tolerance_confirmed: false,
+            store: None,
+            files: FilesScreen::new(),
+            overrides: SettingOverrides::default(),
+            base_settings: None,
+            current_file: None,
+            resumable: None,
+            #[cfg(test)]
+            test_sessions: Vec::new(),
         }
     }
 
@@ -192,6 +224,43 @@ impl App {
     /// default mode preselected in the menu.
     pub fn with_config(config: &EffectiveConfig) -> Self {
         let mut app = Self::new();
+        app.apply_config(config);
+        app
+    }
+
+    /// Start on the tuning-file list (the normal interactive start). A new
+    /// file starts from `base`; `overrides` (the command line) replace the
+    /// settings of whichever file is opened, and are saved into it.
+    pub fn with_tuning_files(
+        store: TuningFileStore,
+        base: TuningSettings,
+        overrides: SettingOverrides,
+    ) -> Self {
+        let mut app = Self::new();
+        app.store = Some(store);
+        app.base_settings = Some(base);
+        app.overrides = overrides;
+        app.state = AppState::Files;
+        app.refresh_files(None);
+        app
+    }
+
+    /// Apply `config` to this app: every setting, the target curve and the
+    /// profile. Leaves the app on the menu.
+    fn apply_config(&mut self, config: &EffectiveConfig) {
+        let app = self;
+        app.state = AppState::ModeSelect;
+        app.flow = None;
+        app.profiling = None;
+        app.tuning = None;
+        app.complete = None;
+        app.temperament = Temperament::with_a4(config.a4);
+        app.calibration = CalibrationScreen::new();
+        app.mode_select = ModeSelectScreen::new();
+        app.status.clear(StatusId::ProfileStretch);
+        app.status.clear(StatusId::TargetCurve);
+        app.status.clear(StatusId::StretchUnavailable);
+        app.status.clear(StatusId::ResumeWarning);
         app.configured_a4 = config.a4;
         app.tolerance = config.tolerance;
         app.max_deviation = config.max_deviation;
@@ -226,7 +295,6 @@ impl App {
                 Instant::now(),
             );
         }
-        app
     }
 
     /// Create app with an existing session (for resume). Tolerance and beep
@@ -236,6 +304,14 @@ impl App {
     /// CLI/config value: it only feeds sessions started later from the menu.
     pub fn with_session(session: Session, config: &EffectiveConfig) -> Self {
         let mut app = Self::with_config(config);
+        app.resume_session(session);
+        app
+    }
+
+    /// Resume `session` with the settings already applied. Returns `false`
+    /// (and stays on the menu) when its stretch curve can't be rebuilt.
+    fn resume_session(&mut self, session: Session) -> bool {
+        let app = self;
         app.temperament = Temperament::with_a4(session.a4_reference);
 
         // Profile sessions were ordered by measured deviation; resuming with
@@ -269,8 +345,15 @@ impl App {
 
         // Without its curve the session would go on in Railsback; leave it
         // on the menu instead (`main` reports `stretch_error` and stops).
-        if app.stretch_error.is_some() {
-            return app;
+        if let Some(reason) = app.stretch_error.clone() {
+            app.status.upsert(
+                StatusId::StretchUnavailable,
+                format!("Can't resume: {}", reason),
+                Severity::Warning,
+                Some(Duration::from_secs(20)),
+                Instant::now(),
+            );
+            return false;
         }
 
         app.flow = Some(TuningFlow::resume(
@@ -281,7 +364,297 @@ impl App {
         ));
         app.state = AppState::Tuning;
         app.setup_current_note();
-        app
+        true
+    }
+
+    // ----- Tuning files -------------------------------------------------
+
+    /// Sessions to look in for unfinished tunings.
+    fn saved_sessions(&self) -> Vec<Session> {
+        #[cfg(test)]
+        {
+            self.test_sessions.clone()
+        }
+        #[cfg(not(test))]
+        {
+            Session::list_all().unwrap_or_default()
+        }
+    }
+
+    /// One-line summary of an unfinished session.
+    fn session_summary(session: &Session) -> String {
+        let mode = match session.mode {
+            TuningMode::Quick => "Quick Tune",
+            TuningMode::Concert => "Concert/Fixed Pitch",
+            TuningMode::Profile => "Profile",
+        };
+        format!(
+            "{}, {}/88 notes done, last saved {}",
+            mode,
+            session.completed_notes.len(),
+            session
+                .updated_at
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+        )
+    }
+
+    /// Reload the file list from the store, selecting `select_id`.
+    fn refresh_files(&mut self, select_id: Option<&str>) {
+        let Some(store) = &self.store else { return };
+        let (files, unreadable) = store.list();
+        let sessions = self.saved_sessions();
+        let entries = files
+            .into_iter()
+            .map(|file| {
+                let unfinished =
+                    Session::latest_unfinished_for(&sessions, &file.id).map(Self::session_summary);
+                FileEntry { file, unfinished }
+            })
+            .collect();
+        self.files.set_entries(entries, select_id);
+        self.files.set_notice((unreadable > 0).then(|| {
+            format!(
+                "{} unreadable file(s) in {} skipped",
+                unreadable,
+                store.dir().display()
+            )
+        }));
+    }
+
+    /// Save the open tuning file, reporting a failure on the status line.
+    fn save_current_file(&mut self) {
+        let (Some(store), Some(file)) = (&self.store, &self.current_file) else {
+            return;
+        };
+        if let Err(e) = store.save(file) {
+            self.status.upsert(
+                StatusId::SaveError,
+                format!("Tuning file not saved: {}", e),
+                Severity::Warning,
+                None,
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Carry out what the start screen asked for.
+    fn do_files_action(&mut self, action: FilesAction) {
+        match action {
+            FilesAction::None => {}
+            FilesAction::Quit => self.quit(),
+            FilesAction::Open(index) => {
+                if let Some(entry) = self.files.entries().get(index) {
+                    let file = entry.file.clone();
+                    self.open_file(file);
+                }
+            }
+            FilesAction::Create { name, description } => {
+                let mut settings = self
+                    .base_settings
+                    .clone()
+                    .unwrap_or_else(|| crate::config::Config::default().base_settings());
+                // The options typed for this run go into the new file.
+                self.overrides.apply(&mut settings);
+                let file = TuningFile::new(name, description, settings);
+                if let Some(store) = &self.store {
+                    if let Err(e) = store.save(&file) {
+                        self.status.upsert(
+                            StatusId::SaveError,
+                            format!("Tuning file not saved: {}", e),
+                            Severity::Warning,
+                            None,
+                            Instant::now(),
+                        );
+                        return;
+                    }
+                }
+                self.open_file(file);
+            }
+            FilesAction::Update {
+                index,
+                name,
+                description,
+            } => {
+                let Some(mut file) = self.files.entries().get(index).map(|e| e.file.clone()) else {
+                    return;
+                };
+                file.name = name;
+                file.description = description;
+                file.modified_at = chrono::Utc::now();
+                if let Some(store) = &self.store {
+                    if let Err(e) = store.save(&file) {
+                        self.status.upsert(
+                            StatusId::SaveError,
+                            format!("Tuning file not saved: {}", e),
+                            Severity::Warning,
+                            None,
+                            Instant::now(),
+                        );
+                    }
+                }
+                self.refresh_files(Some(&file.id));
+            }
+            FilesAction::Delete(index) => {
+                let Some(file) = self.files.entries().get(index).map(|e| e.file.clone()) else {
+                    return;
+                };
+                if let Some(store) = &self.store {
+                    if let Err(e) = store.delete(&file) {
+                        self.status.upsert(
+                            StatusId::SaveError,
+                            format!("Tuning file not deleted: {}", e),
+                            Severity::Warning,
+                            None,
+                            Instant::now(),
+                        );
+                    }
+                }
+                self.refresh_files(None);
+            }
+        }
+    }
+
+    /// Open `file`: apply the command-line overrides to its settings (and
+    /// save them into it), restore every setting, its target curve and
+    /// profile, then show the menu, with "Resume tuning" if it has an
+    /// unfinished session.
+    pub fn open_file(&mut self, mut file: TuningFile) {
+        let changed = self.overrides.apply(&mut file.settings);
+        let settings = file.settings.clone();
+
+        let target_curve = match &settings.target_curve {
+            Some(stored) => match stored.curve() {
+                Ok(curve) => Some(curve),
+                Err(e) => {
+                    self.status.upsert(
+                        StatusId::StretchUnavailable,
+                        format!("Can't open {}: {}", file.name, e),
+                        Severity::Warning,
+                        Some(Duration::from_secs(20)),
+                        Instant::now(),
+                    );
+                    return;
+                }
+            },
+            None => None,
+        };
+        let (profile, profile_problem) = match &settings.profile {
+            Some(reference) => match reference.load() {
+                Ok(profile) => (Some(profile), None),
+                Err(e) => (None, Some(e.to_string())),
+            },
+            None => (None, None),
+        };
+
+        file.modified_at = chrono::Utc::now();
+        let config = EffectiveConfig {
+            a4: settings.a4,
+            tolerance: settings.tolerance,
+            beep: settings.beep,
+            quick_mode: settings.quick_mode,
+            resume: false,
+            stretch: settings.stretch,
+            max_deviation: settings.max_deviation,
+            target_curve_path: settings
+                .target_curve
+                .as_ref()
+                .map(|c| std::path::PathBuf::from(&c.source)),
+            target_curve,
+            profile_path: settings
+                .profile
+                .as_ref()
+                .map(|p| std::path::PathBuf::from(&p.path)),
+            profile,
+        };
+        self.apply_config(&config);
+        self.current_file = Some(file);
+        self.save_current_file();
+        self.after_file_opened();
+
+        if !changed.is_empty() {
+            self.status.upsert(
+                StatusId::ResumeWarning,
+                format!("Saved in this tuning file: {}", changed.join(", ")),
+                Severity::Info,
+                Some(Duration::from_secs(8)),
+                Instant::now(),
+            );
+        }
+        if let Some(problem) = profile_problem {
+            self.status.upsert(
+                StatusId::ResumeWarning,
+                format!("Profile of this tuning file not loaded ({})", problem),
+                Severity::Warning,
+                Some(Duration::from_secs(20)),
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Menu title and "Resume tuning" entry for the open file.
+    fn after_file_opened(&mut self) {
+        let Some(file) = &self.current_file else {
+            return;
+        };
+        let id = file.id.clone();
+        self.mode_select.set_file_name(Some(file.name.clone()));
+        let sessions = self.saved_sessions();
+        self.resumable = Session::latest_unfinished_for(&sessions, &id).cloned();
+        self.mode_select
+            .set_resume(self.resumable.as_ref().map(Self::session_summary));
+    }
+
+    /// Back from the menu to the tuning-file list.
+    fn back_to_files(&mut self) {
+        let id = self.current_file.as_ref().map(|f| f.id.clone());
+        self.current_file = None;
+        self.resumable = None;
+        self.state = AppState::Files;
+        self.refresh_files(id.as_deref());
+    }
+
+    /// `--resume`: open the most recently used tuning file and resume its
+    /// unfinished tuning. `Err` says why not (no file, nothing to resume,
+    /// curve unavailable); the app is then on the list or the menu.
+    pub fn resume_last(&mut self) -> Result<(), String> {
+        let Some(entry) = self.files.entries().first() else {
+            return Err("no tuning file yet".to_string());
+        };
+        let file = entry.file.clone();
+        let name = file.name.clone();
+        self.open_file(file);
+        if self.state != AppState::ModeSelect {
+            return Err(format!("can't open \"{}\"", name));
+        }
+        match self.resumable.clone() {
+            Some(session) => {
+                if self.resume_session(session) {
+                    Ok(())
+                } else {
+                    Err(self
+                        .stretch_error
+                        .clone()
+                        .unwrap_or_else(|| "curve unavailable".to_string()))
+                }
+            }
+            None => Err(format!("\"{}\" has no unfinished tuning", name)),
+        }
+    }
+
+    /// The open tuning file, if any.
+    pub fn current_file(&self) -> Option<&TuningFile> {
+        self.current_file.as_ref()
+    }
+
+    /// `--max-deviation` in force (the worker's search band follows it).
+    pub fn max_deviation(&self) -> f32 {
+        self.max_deviation
+    }
+
+    /// Whether the lock beep is on.
+    pub fn beep_enabled(&self) -> bool {
+        self.beep_enabled
     }
 
     /// Find the profile that produced a Profile-mode session.
@@ -651,6 +1024,18 @@ impl App {
     /// key, on every screen: `?` opens it, and while open it swallows
     /// whatever key closes it, so that key never also acts on the screen
     /// underneath (e.g. `s` closing the overlay must not also skip a note).
+    /// Handle a key press with its modifiers (Ctrl+S saves the tuning-file
+    /// form). On the start screen, a form or confirmation being open takes
+    /// every key: `q`, `o` or `?` are then text, not commands.
+    pub fn handle_key_event(&mut self, key: KeyEvent) {
+        if self.state == AppState::Files && self.files.is_modal() {
+            let action = self.files.handle_key(key);
+            self.do_files_action(action);
+            return;
+        }
+        self.handle_key(key.code);
+    }
+
     pub fn handle_key(&mut self, key: KeyCode) {
         // An open settings overlay keeps every key (only `o`/`Esc` close
         // it), so `?` can't stack the help on top of it.
@@ -663,6 +1048,12 @@ impl App {
         }
 
         match self.state {
+            AppState::Files => {
+                let action = self
+                    .files
+                    .handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+                self.do_files_action(action);
+            }
             AppState::ModeSelect => self.handle_mode_select_key(key),
             AppState::Calibration => self.handle_calibration_key(key),
             AppState::Profiling => self.handle_profiling_key(key),
@@ -680,8 +1071,15 @@ impl App {
                 self.mode_select.next();
             }
             KeyCode::Enter => {
-                self.start_session();
+                if self.mode_select.is_resume_selected() {
+                    if let Some(session) = self.resumable.clone() {
+                        self.resume_session(session);
+                    }
+                } else {
+                    self.start_session();
+                }
             }
+            KeyCode::Esc if self.store.is_some() => self.back_to_files(),
             KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
                 self.quit();
             }
@@ -924,14 +1322,34 @@ impl App {
             // eprintln! here — the TUI owns the terminal, so the failure is
             // parked in save_error for the status line (and for printing
             // after restore on quit).
-            if let Err(e) = profile.save() {
-                self.status.upsert(
+            let saved = if cfg!(test) {
+                // Tests never write to the user's profiles folder.
+                Ok(())
+            } else {
+                profile.save()
+            };
+            match saved {
+                Err(e) => self.status.upsert(
                     StatusId::SaveError,
                     format!("Failed to save profile: {}", e),
                     Severity::Warning,
                     None,
                     Instant::now(),
-                );
+                ),
+                Ok(()) => {
+                    // The open tuning file now uses this profile, and a new
+                    // session from its menu starts from it.
+                    self.cli_profile = Some(profile.clone());
+                    if let (Some(file), Some(path)) = (&mut self.current_file, profile.saved_path())
+                    {
+                        file.settings.profile = Some(ProfileRef {
+                            path: path.display().to_string(),
+                            id: profile.id.clone(),
+                        });
+                        self.profile_path = Some(path);
+                        self.save_current_file();
+                    }
+                }
             }
 
             // The new profile can change the targets (`--stretch profile`,
@@ -968,6 +1386,7 @@ impl App {
         if let Some(profile) = &self.profile {
             flow.session_mut().profile_id = Some(profile.id.clone());
         }
+        flow.session_mut().tuning_file_id = self.current_file.as_ref().map(|f| f.id.clone());
         self.flow = Some(flow);
         self.state = AppState::Tuning;
         self.setup_current_note();
@@ -1265,6 +1684,7 @@ impl App {
         self.mode_select = ModeSelectScreen::new();
         self.mode_select.select(self.default_mode);
         self.mode_select.set_a4(self.configured_a4);
+        self.after_file_opened();
         self.calibration = CalibrationScreen::new();
         self.status.clear(StatusId::SaveError);
         self.status.clear(StatusId::ResumeWarning);
@@ -1283,6 +1703,9 @@ impl App {
         let area = frame.area();
 
         match self.state {
+            AppState::Files => {
+                frame.render_widget(&self.files, area);
+            }
             AppState::ModeSelect => {
                 frame.render_widget(&self.mode_select, area);
             }
@@ -1342,7 +1765,9 @@ impl App {
         // Overlay keys, always shown: right end of the top border, clear
         // of the screen's title on the left.
         let hint_width = settings::KEY_HINT.chars().count() as u16;
-        if area.height > 2 && area.width >= hint_width + 34 {
+        // Not while typing in the tuning-file form: O and ? are text there.
+        let typing = self.state == AppState::Files && self.files.is_modal();
+        if !typing && area.height > 2 && area.width >= hint_width + 34 {
             let hint_area = Rect::new(area.x + area.width - hint_width - 2, area.y, hint_width, 1);
             frame.render_widget(
                 Paragraph::new(settings::KEY_HINT).style(Theme::muted()),
@@ -1430,7 +1855,13 @@ impl App {
             .map(|p| short_path(&p))
             .unwrap_or_else(|| "unknown".to_string());
 
+        let tuning_file = match &self.current_file {
+            Some(file) => file.name.clone(),
+            None => "none".to_string(),
+        };
+
         vec![
+            ("Tuning file", "start screen", tuning_file),
             ("A4 reference", "--a4", a4),
             (
                 "Tolerance",
@@ -2982,5 +3413,292 @@ mod tests {
                 .is_empty(),
             "the previous key's spectrum must not be captured"
         );
+    }
+}
+
+#[cfg(test)]
+mod tuning_file_tests {
+    use super::*;
+    use crate::tuning::stretch::StretchMode;
+    use crate::tuning::tuning_file::StoredCurve;
+    use tempfile::TempDir;
+
+    fn base() -> TuningSettings {
+        TuningSettings {
+            a4: 440.0,
+            tolerance: 2.0,
+            max_deviation: 200.0,
+            stretch: StretchMode::Railsback,
+            beep: false,
+            quick_mode: false,
+            target_curve: None,
+            profile: None,
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            let k = if c == '\n' {
+                key(KeyCode::Enter)
+            } else {
+                key(KeyCode::Char(c))
+            };
+            app.handle_key_event(k);
+        }
+    }
+
+    fn save_key(app: &mut App) {
+        app.handle_key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+    }
+
+    fn app_with(dir: &TempDir, overrides: SettingOverrides) -> App {
+        App::with_tuning_files(TuningFileStore::at(dir.path()), base(), overrides)
+    }
+
+    fn create(app: &mut App, name: &str, description: &str) {
+        app.handle_key_event(key(KeyCode::Char('n')));
+        type_text(app, name);
+        app.handle_key_event(key(KeyCode::Tab));
+        type_text(app, description);
+        save_key(app);
+    }
+
+    #[test]
+    fn test_starts_on_an_empty_list() {
+        let dir = TempDir::new().unwrap();
+        let app = app_with(&dir, SettingOverrides::default());
+        assert_eq!(app.state(), AppState::Files);
+        assert!(app.files.entries().is_empty());
+    }
+
+    #[test]
+    fn test_create_saves_the_file_and_opens_its_menu() {
+        let dir = TempDir::new().unwrap();
+        let overrides = SettingOverrides {
+            max_deviation: Some(80.0),
+            ..Default::default()
+        };
+        let mut app = app_with(&dir, overrides);
+        create(&mut app, "Étude salon", "Marque X\nSérie 1234");
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert_eq!(app.current_file().unwrap().name, "Étude salon");
+        assert_eq!(
+            app.max_deviation(),
+            80.0,
+            "the options typed go into the new file"
+        );
+
+        let (files, _) = TuningFileStore::at(dir.path()).list();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].description, "Marque X\nSérie 1234");
+        assert_eq!(files[0].settings.max_deviation, 80.0);
+        assert_eq!(files[0].settings.tolerance, 2.0, "the rest from the base");
+    }
+
+    #[test]
+    fn test_typing_q_o_question_mark_in_the_form_is_text() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Char('n')));
+        type_text(&mut app, "qo?");
+        assert!(!app.should_quit());
+        assert!(!app.settings.is_open() && !app.help.is_open());
+        save_key(&mut app);
+        assert_eq!(app.current_file().unwrap().name, "qo?");
+    }
+
+    #[test]
+    fn test_open_restores_settings_and_saves_overrides() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut settings = base();
+        settings.tolerance = 3.5;
+        settings.a4 = 442.0;
+        settings.max_deviation = 80.0;
+        settings.target_curve = Some(StoredCurve {
+            source: "/gone/retouche-5c.csv".into(),
+            content: "A0, -30\nA4, 0\nC8, 40\n".into(),
+        });
+        store.save(&TuningFile::new("Piano", "", settings)).unwrap();
+
+        // Without options: everything as saved, the curve from the copy.
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert_eq!(app.tolerance, 3.5);
+        assert_eq!(app.configured_a4, 442.0);
+        assert_eq!(app.max_deviation(), 80.0);
+        let curve = app.stretch.as_ref().unwrap();
+        assert!(
+            (curve.offset_cents(21) + 30.0).abs() < 1e-3,
+            "copy used, original gone"
+        );
+
+        // With --tolerance 2.5: replaces the saved value, and is saved.
+        let overrides = SettingOverrides {
+            tolerance: Some(2.5),
+            ..Default::default()
+        };
+        let mut app = app_with(&dir, overrides);
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.tolerance, 2.5);
+        assert_eq!(app.configured_a4, 442.0, "others still from the file");
+        assert_eq!(store.list().0[0].settings.tolerance, 2.5);
+        assert!(app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .is_some_and(|t| t.contains("--tolerance")));
+    }
+
+    #[test]
+    fn test_esc_returns_to_the_list_and_q_quits() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::Files);
+        assert!(app.current_file().is_none());
+        assert!(!app.should_quit());
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Char('q'));
+        assert!(app.should_quit());
+    }
+
+    #[test]
+    fn test_edit_and_delete_with_confirmation() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("Old", "x", base())).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Char('e')));
+        app.handle_key_event(key(KeyCode::End));
+        type_text(&mut app, "er");
+        save_key(&mut app);
+        assert_eq!(store.list().0[0].name, "Older");
+        assert_eq!(app.state(), AppState::Files);
+
+        app.handle_key_event(key(KeyCode::Char('d')));
+        app.handle_key_event(key(KeyCode::Char('n'))); // cancel
+        assert_eq!(store.list().0.len(), 1);
+        app.handle_key_event(key(KeyCode::Char('d')));
+        app.handle_key_event(key(KeyCode::Char('y')));
+        assert!(store.list().0.is_empty());
+        assert!(app.files.entries().is_empty());
+    }
+
+    #[test]
+    fn test_tuning_sessions_are_linked_and_resumable() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        let id = app.current_file().unwrap().id.clone();
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Tuning);
+        let mut session = app.flow.as_ref().unwrap().session().clone();
+        assert_eq!(session.tuning_file_id.as_deref(), Some(id.as_str()));
+
+        // As if saved after a few notes, then pianito closed and reopened.
+        session.current_note_index = 5;
+        session.complete_note("F3", 0.5);
+        let expected = session.current_note_index;
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.test_sessions = vec![session];
+        app.refresh_files(None);
+        assert!(app.files.entries()[0].unfinished.is_some());
+        app.handle_key_event(key(KeyCode::Enter));
+        assert!(app.mode_select.is_resume_selected(), "resume offered first");
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Tuning);
+        assert_eq!(app.flow.as_ref().unwrap().current_note_index(), expected);
+    }
+
+    #[test]
+    fn test_sessions_of_other_files_are_not_offered() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("Mine", "", base())).unwrap();
+        let mut other = Session::concert_pitch(440.0);
+        other.tuning_file_id = Some("someone-else".into());
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.test_sessions = vec![other, Session::concert_pitch(440.0)];
+        app.refresh_files(None);
+        app.handle_key_event(key(KeyCode::Enter));
+        assert!(!app.mode_select.is_resume_selected());
+    }
+
+    #[test]
+    fn test_resume_last_opens_newest_file_and_resumes() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut old = TuningFile::new("Old", "", base());
+        old.modified_at = chrono::Utc::now() - chrono::Duration::days(2);
+        let new = TuningFile::new("New", "", base());
+        store.save(&old).unwrap();
+        store.save(&new).unwrap();
+        let mut session = Session::concert_pitch(440.0);
+        session.tuning_file_id = Some(new.id.clone());
+        session.current_note_index = 3;
+
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.test_sessions = vec![session];
+        app.refresh_files(None);
+        assert!(app.resume_last().is_ok());
+        assert_eq!(app.state(), AppState::Tuning);
+        assert_eq!(app.current_file().unwrap().name, "New");
+
+        let mut app = app_with(&dir, SettingOverrides::default());
+        let err = app.resume_last().unwrap_err();
+        assert!(err.contains("no unfinished tuning"), "{err}");
+        assert_eq!(app.state(), AppState::ModeSelect);
+    }
+
+    #[test]
+    fn test_missing_profile_warns_and_blocks_register() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut settings = base();
+        settings.stretch = StretchMode::Register;
+        settings.profile = Some(ProfileRef {
+            path: "/nonexistent/profile.json".into(),
+            id: "no-such-profile-id".into(),
+        });
+        store.save(&TuningFile::new("P", "", settings)).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Enter));
+        assert!(app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .is_some_and(|t| t.contains("not loaded")));
+        assert!(
+            app.stretch_error().is_some(),
+            "register without its profile: no tuning"
+        );
+    }
+
+    #[test]
+    fn test_finished_profile_is_linked_to_the_file() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        app.start_profiling();
+        app.finish_profiling();
+        let file = &TuningFileStore::at(dir.path()).list().0[0];
+        let linked = file.settings.profile.as_ref().expect("profile linked");
+        assert_eq!(Some(&linked.id), app.profile.as_ref().map(|p| &p.id));
+    }
+
+    #[test]
+    fn test_settings_overlay_names_the_file() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "Étude salon", "");
+        let rows = app.settings_rows();
+        assert_eq!(rows[0].0, "Tuning file");
+        assert_eq!(rows[0].2, "Étude salon");
     }
 }

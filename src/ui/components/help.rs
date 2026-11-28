@@ -56,16 +56,22 @@ impl HelpOverlay {
 
 /// One row in a keybinding group: (key hint, action).
 const GLOBAL: &[(&str, &str)] = &[
-    ("?", "Toggle this help"),
-    ("any key", "Close this help"),
+    ("?", "Help (any key closes)"),
     ("O", "Settings (O / Esc close)"),
+];
+
+const FILES: &[(&str, &str)] = &[
+    ("Enter", "Open the tuning file"),
+    ("N/E/D", "New / edit / delete"),
+    ("Ctrl+S", "Save the form (Tab: field)"),
 ];
 
 const MODE_SELECT: &[(&str, &str)] = &[
     ("↑/↓", "Navigate modes"),
     ("Tab", "Same as ↓"),
-    ("Enter", "Start session"),
-    ("Q / Esc", "Quit"),
+    ("Enter", "Start or resume"),
+    ("Esc", "Back to tuning files"),
+    ("Q", "Quit"),
 ];
 
 const CALIBRATION: &[(&str, &str)] = &[("S", "Skip (use configured A4)"), ("Q / Esc", "Quit")];
@@ -91,6 +97,7 @@ const COMPLETE: &[(&str, &str)] = &[("Enter", "New session"), ("Q / Esc", "Quit"
 /// terminal without scrolling (a single column of every group runs to ~25
 /// lines - taller than the screen).
 const LEFT_COLUMN: &[(&str, &[(&str, &str)])] = &[
+    ("Tuning files", FILES),
     ("Global", GLOBAL),
     ("Mode Select", MODE_SELECT),
     ("Calibration", CALIBRATION),
@@ -104,8 +111,9 @@ const RIGHT_COLUMN: &[(&str, &[(&str, &str)])] = &[
 /// CLI flags aren't keybindings, but the issue calls out that they belong
 /// on the same reference surface as the mode-dependent keys.
 const CLI_FLAGS: &str = "CLI flags (pianito --help): --a4 --stretch --profile --target-curve \
-    --tolerance --max-deviation --beep --quick --resume. Subcommands: analyze, reference, history, \
-    reset. Values in use: O.";
+    --tolerance --max-deviation --beep --quick --resume, and --no-beep --no-quick \
+    --no-target-curve --no-profile; saved in the open tuning file. Subcommands: analyze, \
+    reference, history, reset. Values in use: O.";
 
 impl Widget for &HelpOverlay {
     fn render(self, area: Rect, buf: &mut Buffer) {
@@ -113,7 +121,7 @@ impl Widget for &HelpOverlay {
             return;
         }
 
-        let popup = centered_rect(area, 76, 20);
+        let popup = centered_rect(area, 76, 22);
         Clear.render(popup, buf);
 
         let block = Block::default()
@@ -129,7 +137,7 @@ impl Widget for &HelpOverlay {
         }
 
         let [columns_area, footer_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(3)]).areas(inner);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(4)]).areas(inner);
         let [left_area, right_area] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(columns_area);
