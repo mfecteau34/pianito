@@ -239,7 +239,6 @@ impl App {
         if session.mode == TuningMode::Profile {
             match Self::profile_for_session(&session) {
                 Some(profile) => {
-                    tuning_order = TuningOrder::from_profile(&profile);
                     app.profile = Some(profile);
                 }
                 None => {
@@ -255,6 +254,11 @@ impl App {
                 }
             }
             app.recompute_stretch();
+            // Same order the session started with: deviations from the
+            // targets being tuned to (see `finish_profiling`).
+            if let Some(profile) = &app.profile {
+                tuning_order = app.profile_order(profile);
+            }
         }
 
         app.flow = Some(TuningFlow::resume(
@@ -813,6 +817,25 @@ impl App {
         }
     }
 
+    /// Worst-first tuning order for `profile`, from each measured note's
+    /// distance to the target it will now be tuned to. A note without a
+    /// usable frequency falls back to the deviation it recorded.
+    fn profile_order(&self, profile: &PianoProfile) -> TuningOrder {
+        let deviations: Vec<Option<f32>> = (0..88)
+            .map(|i| {
+                profile.notes.get(i).and_then(|n| n.as_ref()).map(|note| {
+                    let target = self.target_for_midi(21 + i as u8);
+                    if note.frequency > 0.0 && target > 0.0 {
+                        1200.0 * (note.frequency / target).log2()
+                    } else {
+                        note.cents
+                    }
+                })
+            })
+            .collect();
+        TuningOrder::from_deviations(&deviations)
+    }
+
     /// Finish profiling and transition to tuning.
     fn finish_profiling(&mut self) {
         if let Some(profiling) = self.profiling.take() {
@@ -832,10 +855,18 @@ impl App {
                 );
             }
 
-            // Tuning order based on profile deviations.
-            let tuning_order = TuningOrder::from_profile(&profile);
+            // The new profile can change the targets (`--stretch profile`,
+            // `register`, `wide` fit their curve from it), so the order is
+            // built after the stretch is re-resolved, from the deviations
+            // against the targets about to be tuned to - not the ones the
+            // profile recorded while profiling (Railsback, without a loaded
+            // profile).
             self.profile = Some(profile);
             self.recompute_stretch();
+            let tuning_order = match &self.profile {
+                Some(profile) => self.profile_order(profile),
+                None => TuningOrder::new(),
+            };
 
             self.start_tuning(TuningMode::Profile, tuning_order);
         }
@@ -1742,6 +1773,42 @@ mod tests {
             profile.record_note_with_partials(midi, f0, 0.0, partials);
         }
         profile
+    }
+
+    #[test]
+    fn test_profile_order_uses_the_final_targets_not_the_recorded_cents() {
+        // Every note sits exactly on the register target except D6, 9 c
+        // flat; the recorded cents (as if measured against Railsback) make
+        // the bass look far worse.
+        let stiff = stiff_profile();
+        let mut app = App::new();
+        app.set_stretch_mode(StretchMode::Register);
+        app.profile = Some(stiff.clone());
+        app.recompute_stretch();
+
+        let d6 = 86 - 21;
+        let mut profile = PianoProfile::new();
+        for (i, stiff_note) in stiff.notes.iter().enumerate() {
+            let midi = 21 + i as u8;
+            let target = app.target_for_midi(midi);
+            let freq = if i == d6 {
+                target * 2f32.powf(-9.0 / 1200.0)
+            } else {
+                target
+            };
+            let recorded = if i < 15 { -20.0 } else { 0.0 };
+            let partials = stiff_note.as_ref().unwrap().partials.clone();
+            profile.record_note_with_partials(midi, freq, recorded, partials);
+        }
+
+        let order = app.profile_order(&profile);
+        assert_eq!(
+            order.indices()[13],
+            d6,
+            "D6 is the only note off its final target, so it comes first after the temperament octave"
+        );
+        // The recorded cents alone would have put the bass first.
+        assert!(TuningOrder::from_profile(&profile).indices()[13] < 15);
     }
 
     #[test]

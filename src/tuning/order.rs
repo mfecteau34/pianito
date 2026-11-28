@@ -121,13 +121,30 @@ impl TuningOrder {
         }
     }
 
-    /// Create a tuning order from a piano profile.
+    /// Create a tuning order from a piano profile, using the deviations it
+    /// recorded (measured against the targets in force while profiling).
+    /// See [`Self::from_deviations`] for the order.
+    pub fn from_profile(profile: &PianoProfile) -> Self {
+        let deviations: Vec<Option<f32>> = (0..88)
+            .map(|i| {
+                profile
+                    .notes
+                    .get(i)
+                    .and_then(|n| n.as_ref())
+                    .map(|n| n.cents)
+            })
+            .collect();
+        Self::from_deviations(&deviations)
+    }
+
+    /// Create a tuning order from each key's deviation in cents (index 0 =
+    /// A0; `None` = not measured).
     ///
     /// Order:
     /// 1. Temperament octave (F3-F4): 13 notes, always first
     /// 2. Unmeasured notes in chromatic order (unknown deviation, treated as worst)
     /// 3. Measured notes sorted by absolute cents deviation (worst first)
-    pub fn from_profile(profile: &PianoProfile) -> Self {
+    pub fn from_deviations(deviations: &[Option<f32>]) -> Self {
         let mut order = Vec::with_capacity(88);
 
         // 1. Temperament octave first (F3-F4, indices 32-44)
@@ -149,11 +166,11 @@ impl TuningOrder {
             // ahead of every measured note — the stable sort keeps them in
             // chromatic order among themselves. `.get()` guards against profile
             // files deserialized with fewer than 88 slots.
-            let deviation = profile
-                .notes
+            let deviation = deviations
                 .get(i)
-                .and_then(|n| n.as_ref())
-                .map(|n| n.cents.abs())
+                .copied()
+                .flatten()
+                .map(f32::abs)
                 .unwrap_or(f32::INFINITY);
 
             remaining.push((i, deviation));
@@ -180,6 +197,19 @@ impl Default for TuningOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_from_deviations_worst_first_unmeasured_ahead() {
+        let mut deviations = vec![Some(0.5f32); 88];
+        deviations[70] = Some(-12.0);
+        deviations[10] = Some(6.0);
+        deviations[80] = None;
+        let order = TuningOrder::from_deviations(&deviations);
+        let idx = order.indices();
+        assert_eq!(&idx[..13], &(F3_INDEX..=F4_INDEX).collect::<Vec<_>>()[..]);
+        assert_eq!(&idx[13..16], &[80, 70, 10]);
+        assert_eq!(idx.len(), 88);
+    }
 
     #[test]
     fn test_order_length() {

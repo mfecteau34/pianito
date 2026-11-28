@@ -268,7 +268,11 @@ profile is saved under the pianito data directory:
 - Linux: `~/.local/share/pianito/profiles` (or `$XDG_DATA_HOME/pianito/profiles`)
 
 Tuning then starts in a new order. The temperament octave (F3-F4) stays
-first, and the remaining notes follow worst-deviation-first.
+first, and the remaining notes follow worst-deviation-first. The deviation
+is each note's distance to the target it is about to be tuned to: with
+`--stretch profile`, `register` or `wide`, that is the curve fitted from the
+new profile, not the curve the needle used while profiling (Railsback, unless
+`--profile` loaded one).
 
 On the profiling screen: `Space` confirms the current note, `B` goes back,
 `S` skips a note, `Q`/`Esc` quits.
