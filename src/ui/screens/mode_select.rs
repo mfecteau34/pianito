@@ -20,22 +20,34 @@ pub enum SelectedMode {
 }
 
 impl SelectedMode {
-    /// Get the mode title.
-    pub fn title(&self) -> &'static str {
+    /// Get the mode title. `a4` is the configured reference (`--a4`).
+    pub fn title(&self, a4: f32) -> String {
         match self {
-            Self::QuickTune => "Quick Tune",
-            Self::ConcertPitch => "Concert Pitch (A4 = 440 Hz)",
-            Self::Profile => "Profile Piano",
+            Self::QuickTune => "Quick Tune".to_string(),
+            Self::ConcertPitch => format!("Concert Pitch (A4 = {})", format_hz(a4)),
+            Self::Profile => "Profile Piano".to_string(),
         }
     }
 
-    /// Get the mode description.
-    pub fn description(&self) -> &'static str {
+    /// Get the mode description. `a4` is the configured reference.
+    pub fn description(&self, a4: f32) -> String {
         match self {
-            Self::QuickTune => "Calibrate to the piano's current pitch center, then tune all strings relative to that. Best for regular maintenance.",
-            Self::ConcertPitch => "Tune all strings to standard concert pitch (A4 = 440 Hz). Use for pianos that are already close to pitch.",
-            Self::Profile => "Play all 88 keys (A0→C8) to measure deviations, then tune worst notes first while preserving the temperament octave.",
+            Self::QuickTune => "Calibrate to the piano's current pitch center, then tune all strings relative to that. Best for regular maintenance.".to_string(),
+            Self::ConcertPitch => format!(
+                "Tune all strings to concert pitch (A4 = {}). Use for pianos that are already close to pitch.",
+                format_hz(a4)
+            ),
+            Self::Profile => "Play all 88 keys (A0→C8) to measure deviations, then tune worst notes first while preserving the temperament octave.".to_string(),
         }
+    }
+}
+
+/// `440 Hz`, or `442.5 Hz` when the reference isn't a whole number.
+fn format_hz(hz: f32) -> String {
+    if (hz - hz.round()).abs() < 0.05 {
+        format!("{:.0} Hz", hz)
+    } else {
+        format!("{:.1} Hz", hz)
     }
 }
 
@@ -55,6 +67,8 @@ impl From<SelectedMode> for TuningMode {
 /// Mode selection screen.
 pub struct ModeSelectScreen {
     selected: SelectedMode,
+    /// Configured A4 reference, shown in the Concert Pitch entry.
+    a4: f32,
 }
 
 impl ModeSelectScreen {
@@ -62,7 +76,13 @@ impl ModeSelectScreen {
     pub fn new() -> Self {
         Self {
             selected: SelectedMode::default(),
+            a4: 440.0,
         }
+    }
+
+    /// Set the A4 reference shown in the Concert Pitch entry.
+    pub fn set_a4(&mut self, a4: f32) {
+        self.a4 = a4;
     }
 
     /// Get the currently selected mode.
@@ -163,7 +183,7 @@ impl Widget for &ModeSelectScreen {
                 height: option_height,
             };
 
-            render_mode_option(*mode, is_selected, option_area, buf);
+            render_mode_option(*mode, is_selected, self.a4, option_area, buf);
         }
 
         // Help text at bottom
@@ -180,7 +200,13 @@ impl Widget for &ModeSelectScreen {
     }
 }
 
-fn render_mode_option(mode: SelectedMode, is_selected: bool, area: Rect, buf: &mut Buffer) {
+fn render_mode_option(
+    mode: SelectedMode,
+    is_selected: bool,
+    a4: f32,
+    area: Rect,
+    buf: &mut Buffer,
+) {
     let (border_style, title_style) = if is_selected {
         (Theme::selected(), Theme::selected())
     } else {
@@ -201,7 +227,7 @@ fn render_mode_option(mode: SelectedMode, is_selected: bool, area: Rect, buf: &m
     }
 
     // Title line
-    let title_line = format!("{}{}", prefix, mode.title());
+    let title_line = format!("{}{}", prefix, mode.title(a4));
     buf.set_string(
         inner.x,
         inner.y,
@@ -214,7 +240,7 @@ fn render_mode_option(mode: SelectedMode, is_selected: bool, area: Rect, buf: &m
     if inner.height >= 2 && inner.width > 4 {
         let width = inner.width.saturating_sub(2) as usize;
         let max_lines = inner.height.saturating_sub(1) as usize;
-        for (i, line) in wrap_words(mode.description(), width, max_lines)
+        for (i, line) in wrap_words(&mode.description(a4), width, max_lines)
             .iter()
             .enumerate()
         {
@@ -287,6 +313,21 @@ mod tests {
         ] {
             assert!(text.contains(ending), "missing {:?} in {}", ending, text);
         }
+    }
+
+    #[test]
+    fn test_concert_pitch_shows_configured_a4() {
+        assert_eq!(
+            SelectedMode::ConcertPitch.title(442.0),
+            "Concert Pitch (A4 = 442 Hz)"
+        );
+        assert!(SelectedMode::ConcertPitch
+            .description(439.5)
+            .contains("A4 = 439.5 Hz"));
+        assert_eq!(
+            SelectedMode::ConcertPitch.title(440.0),
+            "Concert Pitch (A4 = 440 Hz)"
+        );
     }
 
     #[test]

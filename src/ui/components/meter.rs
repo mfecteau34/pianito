@@ -182,20 +182,10 @@ impl Widget for Meter {
 
         // Draw scale labels (logarithmically spaced)
         let label_y = area.y;
-        let labels: [(i32, String); 7] = [
-            (-500, format!("{} -5", BoxChars::FLAT)),
-            (-100, "-1".to_string()),
-            (-50, "".to_string()),
-            (0, "0".to_string()),
-            (50, "".to_string()),
-            (100, "+1".to_string()),
-            (500, format!("+5 {}", BoxChars::SHARP)),
-        ];
-
-        for (cents, label) in labels {
-            if label.is_empty() {
-                continue;
-            }
+        // In cents ("-1" / "+5" read as 1 or 5 cents, not a semitone).
+        // Centre and ends always; the ±100 pair only when both fit without
+        // running into a neighbour, so the scale stays symmetric.
+        let place = |cents: i32, label: &str| -> Option<(u16, u16)> {
             let x_offset = Self::log_position(
                 cents as f32,
                 max_cents,
@@ -203,19 +193,47 @@ impl Widget for Meter {
                 Self::LOG_SCALE_PIVOT_CENTS,
             );
             let x = (center_x as f32 + x_offset) as u16;
-            if x >= area.x && x + label.len() as u16 <= area.x + area.width {
-                let style = if cents == 0 {
-                    Theme::accent()
-                } else {
-                    Theme::muted()
-                };
-                buf.set_string(
-                    x.saturating_sub(label.len() as u16 / 2),
-                    label_y,
-                    &label,
-                    style,
-                );
-            }
+            // Width in columns, not bytes ("♭" is 3 bytes), kept inside
+            // the area: centered on its tick, pushed in at the edges
+            // instead of overwriting the border.
+            let width = label.chars().count() as u16;
+            (width <= area.width).then(|| {
+                let start = x
+                    .saturating_sub(width / 2)
+                    .clamp(area.x, area.x + area.width - width);
+                (start, start + width)
+            })
+        };
+        let fixed = [
+            (0, "0".to_string()),
+            (-500, format!("{} -500", BoxChars::FLAT)),
+            (500, format!("+500 {}", BoxChars::SHARP)),
+        ];
+        let pair = [(-100, "-100".to_string()), (100, "+100".to_string())];
+
+        let mut labels: Vec<(i32, String, (u16, u16))> = fixed
+            .into_iter()
+            .filter_map(|(cents, label)| place(cents, &label).map(|span| (cents, label, span)))
+            .collect();
+        let placed_pair: Vec<_> = pair
+            .into_iter()
+            .filter_map(|(cents, label)| place(cents, &label).map(|span| (cents, label, span)))
+            .collect();
+        // One free column on each side of every label.
+        let clear = |(a, b): (u16, u16), others: &[(i32, String, (u16, u16))]| {
+            others.iter().all(|(_, _, (c, d))| b < *c || *d < a)
+        };
+        if placed_pair.len() == 2 && placed_pair.iter().all(|(_, _, span)| clear(*span, &labels)) {
+            labels.extend(placed_pair);
+        }
+
+        for (cents, label, (start, _)) in labels {
+            let style = if cents == 0 {
+                Theme::accent()
+            } else {
+                Theme::muted()
+            };
+            buf.set_string(start, label_y, &label, style);
         }
 
         // Draw meter lines
@@ -517,6 +535,52 @@ impl Widget for MuteLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_scale_labels_are_in_cents_and_stay_inside_the_area() {
+        // Area one column in from x = 0, as inside a screen's border.
+        for width in [40u16, 60, 78] {
+            let area = Rect::new(1, 0, width, 9);
+            let mut buf = Buffer::empty(Rect::new(0, 0, width + 2, 9));
+            Meter::new(0.0).render(area, &mut buf);
+            let row: String = (0..width + 2)
+                .map(|x| buf[(x, 0)].symbol().to_string())
+                .collect();
+            assert_eq!(
+                buf[(0, 0)].symbol(),
+                " ",
+                "left border overwritten: {:?}",
+                row
+            );
+            assert_eq!(
+                buf[(width + 1, 0)].symbol(),
+                " ",
+                "right border overwritten: {:?}",
+                row
+            );
+            // Centre and ends always; ±100 once there is room for them.
+            let expected: &[&str] = if width >= 78 {
+                &["♭ -500", "-100", "0", "+100", "+500 ♯"]
+            } else {
+                &["♭ -500", "0", "+500 ♯"]
+            };
+            assert_eq!(
+                row.contains("-100"),
+                row.contains("+100"),
+                "±100 drawn as a pair or not at all: {:?}",
+                row
+            );
+            for label in expected {
+                assert!(
+                    row.contains(label),
+                    "{:?} missing at width {}: {:?}",
+                    label,
+                    width,
+                    row
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_log_position_at_zero() {

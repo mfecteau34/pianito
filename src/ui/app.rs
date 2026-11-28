@@ -196,6 +196,7 @@ impl App {
             SelectedMode::ConcertPitch
         };
         app.mode_select.select(app.default_mode);
+        app.mode_select.set_a4(app.configured_a4);
         app.custom_curve = config.target_curve.clone();
         app.target_curve_path = config.target_curve_path.clone();
         app.profile_path = config.profile_path.clone();
@@ -1149,6 +1150,7 @@ impl App {
         self.complete = None;
         self.mode_select = ModeSelectScreen::new();
         self.mode_select.select(self.default_mode);
+        self.mode_select.set_a4(self.configured_a4);
         self.calibration = CalibrationScreen::new();
         self.status.clear(StatusId::SaveError);
         self.status.clear(StatusId::ResumeWarning);
