@@ -340,7 +340,8 @@ saves it in the tuning file; `Esc` keeps the current A4.
 The menu preselects Profile Piano while no profile is loaded (otherwise
 the default mode). `Esc` during a new profiling keeps the profile already
 loaded and linked; the notes measured so far are left in a new, partial
-profile file that is neither loaded nor linked.
+profile file that is neither loaded nor linked, and marked "partial" in
+the settings screen's profile list.
 
 Then pianito goes back to the menu, with Worst Notes First selected: a
 profile can be taken (or retaken) without committing to tune. Worst Notes

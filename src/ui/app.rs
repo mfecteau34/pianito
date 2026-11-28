@@ -718,10 +718,13 @@ impl App {
                 let measured = p.notes.iter().filter(|n| n.is_some()).count();
                 Some(crate::ui::screens::file_settings::ProfileChoice {
                     label: format!(
-                        "{}, {}/88 notes",
+                        "{}, {}{}/88 notes",
                         p.created_at
                             .with_timezone(&chrono::Local)
                             .format("%Y-%m-%d %H:%M"),
+                        // Stopped before C8 (Esc, quit): easy to pick by
+                        // mistake otherwise.
+                        if p.is_partial() { "partial, " } else { "" },
                         measured
                     ),
                     reference: Some(ProfileRef {
@@ -1598,7 +1601,8 @@ impl App {
     /// profile can be taken (or retaken) without committing to tune.
     fn finish_profiling(&mut self) {
         if let Some(profiling) = self.profiling.take() {
-            let profile = profiling.take_profile();
+            let mut profile = profiling.take_profile();
+            profile.mark_finished();
             let measured = profile.notes.iter().filter(|n| n.is_some()).count();
 
             // Save the profile; continue tuning either way. NOTE: no
@@ -4029,6 +4033,15 @@ mod tuning_file_tests {
             app.stretch_error().is_some(),
             "register without its profile: no tuning"
         );
+    }
+
+    #[test]
+    fn test_finished_profile_is_marked_finished() {
+        let mut app = App::new();
+        app.start_profiling();
+        assert!(app.profiling.as_ref().unwrap().profile().is_partial());
+        app.finish_profiling();
+        assert!(!app.profile.as_ref().unwrap().is_partial());
     }
 
     #[test]

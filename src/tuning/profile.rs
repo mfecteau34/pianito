@@ -100,6 +100,11 @@ pub struct PianoProfile {
     pub notes: Vec<Option<ProfiledNote>>,
     /// When this profile was created.
     pub created_at: DateTime<Utc>,
+    /// Whether the profiling reached C8 (`Some(true)`), or was stopped
+    /// before (`Some(false)`, the autosaves along the way). `None` for
+    /// profiles saved before this field existed: see [`Self::is_partial`].
+    #[serde(default)]
+    pub finished: Option<bool>,
 }
 
 impl PianoProfile {
@@ -112,6 +117,21 @@ impl PianoProfile {
             a4_reference: 0.0,
             notes: vec![None; NOTE_COUNT],
             created_at: now,
+            finished: Some(false),
+        }
+    }
+
+    /// Mark the profiling as having reached C8.
+    pub fn mark_finished(&mut self) {
+        self.finished = Some(true);
+    }
+
+    /// Whether the profiling was stopped before C8. A profile saved before
+    /// that was recorded counts as partial when keys are missing.
+    pub fn is_partial(&self) -> bool {
+        match self.finished {
+            Some(finished) => !finished,
+            None => self.notes.iter().any(|n| n.is_none()),
         }
     }
 
@@ -720,5 +740,28 @@ mod tests {
             note.partials.is_empty(),
             "missing field must default to empty, not fail"
         );
+    }
+
+    #[test]
+    fn test_partial_flag() {
+        let mut profile = PianoProfile::new();
+        assert!(profile.is_partial(), "being measured");
+        profile.mark_finished();
+        assert!(!profile.is_partial());
+
+        // Saved before the flag existed: partial when keys are missing.
+        let mut old = PianoProfile::new();
+        old.finished = None;
+        assert!(old.is_partial());
+        for midi in 21..=108u8 {
+            old.record_note(midi, 440.0, 0.0);
+        }
+        assert!(!old.is_partial());
+
+        let json = serde_json::to_string(&profile).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("finished");
+        let restored: PianoProfile = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.finished, None);
     }
 }
