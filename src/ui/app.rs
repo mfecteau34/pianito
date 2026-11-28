@@ -279,7 +279,6 @@ impl App {
         } else {
             SelectedMode::ConcertPitch
         };
-        app.mode_select.select(app.default_mode);
         app.mode_select.set_a4(app.configured_a4);
         app.custom_curve = config.target_curve.clone();
         app.target_curve_path = config.target_curve_path.clone();
@@ -288,6 +287,7 @@ impl App {
         app.cli_profile = config.profile.clone();
         app.profile = config.profile.clone();
         app.mode_select.set_has_profile(app.profile.is_some());
+        app.mode_select.select(app.menu_default());
         app.set_stretch_mode(config.stretch);
         if app.custom_curve.is_none() {
             app.announce_profile_stretch(config);
@@ -1461,6 +1461,16 @@ impl App {
         }
     }
 
+    /// Entry preselected in the menu: Profile Piano while no profile is
+    /// loaded (the work starts there), else the configured default mode.
+    fn menu_default(&self) -> SelectedMode {
+        if self.profile.is_none() {
+            SelectedMode::Profile
+        } else {
+            self.default_mode
+        }
+    }
+
     /// Whether the final targets need the profile being made: a stretch
     /// fitted from a profile, none loaded, and no target curve file.
     fn targets_wait_for_profile(&self) -> bool {
@@ -1974,7 +1984,7 @@ impl App {
         self.tuning = None;
         self.complete = None;
         self.mode_select = ModeSelectScreen::new();
-        self.mode_select.select(self.default_mode);
+        self.mode_select.select(self.menu_default());
         self.mode_select.set_a4(self.configured_a4);
         self.mode_select.set_has_profile(self.profile.is_some());
         self.after_file_opened();
@@ -2254,6 +2264,7 @@ mod tests {
     fn test_configured_a4_used_for_concert_session() {
         // with_config preselects ConcertPitch (quick_mode: false)
         let mut app = App::with_config(&test_config(442.0));
+        app.mode_select.select(app.default_mode);
         app.start_session();
 
         assert!((app.temperament.a4() - 442.0).abs() < f32::EPSILON);
@@ -2278,6 +2289,7 @@ mod tests {
             ..test_config(438.0)
         };
         let mut app = App::with_config(&config);
+        app.mode_select.select(app.default_mode);
         app.start_session(); // QuickTune -> Calibration
         assert_eq!(app.state(), AppState::Calibration);
 
@@ -2337,7 +2349,8 @@ mod tests {
             tolerance,
             ..test_config(440.0)
         };
-        let mut app = App::with_config(&config); // ConcertPitch preselected
+        let mut app = App::with_config(&config);
+        app.mode_select.select(SelectedMode::ConcertPitch);
         app.start_session();
         assert_eq!(app.state(), AppState::Tuning);
         app.handle_key(KeyCode::Char(' ')); // past the bichord mute step
@@ -2985,7 +2998,8 @@ mod tests {
             beep: true,
             ..test_config(440.0)
         };
-        let mut app = App::with_config(&config); // ConcertPitch preselected
+        let mut app = App::with_config(&config);
+        app.mode_select.select(SelectedMode::ConcertPitch);
         app.start_session();
         assert_eq!(app.state(), AppState::Tuning);
         app.handle_key(KeyCode::Char(' ')); // past the bichord mute step
@@ -2999,11 +3013,23 @@ mod tests {
 
     #[test]
     fn test_with_config_preselects_default_mode() {
+        // No profile: the work starts with Profile Piano.
         let app = App::with_config(&test_config(440.0));
+        assert_eq!(app.mode_select.selected(), SelectedMode::Profile);
+
+        // A profile loaded: the configured default mode.
+        let mut profile = PianoProfile::new();
+        profile.record_note(69, 440.0, 0.0);
+        let config = EffectiveConfig {
+            profile: Some(profile.clone()),
+            ..test_config(440.0)
+        };
+        let app = App::with_config(&config);
         assert_eq!(app.mode_select.selected(), SelectedMode::ConcertPitch);
 
         let config = EffectiveConfig {
             quick_mode: true,
+            profile: Some(profile),
             ..test_config(440.0)
         };
         let app = App::with_config(&config);
@@ -3012,8 +3038,11 @@ mod tests {
 
     #[test]
     fn test_reset_restores_configured_default_mode() {
+        let mut profile = PianoProfile::new();
+        profile.record_note(69, 440.0, 0.0);
         let config = EffectiveConfig {
             quick_mode: true,
+            profile: Some(profile),
             ..test_config(440.0)
         };
         let mut app = App::with_config(&config);
@@ -3075,6 +3104,7 @@ mod tests {
     #[test]
     fn test_mute_level_reflects_confidence_during_muting_step() {
         let mut app = App::with_config(&test_config(440.0));
+        app.mode_select.select(app.default_mode);
         app.start_session();
         assert_eq!(app.state(), AppState::Tuning); // still on the mute step
 
@@ -4067,6 +4097,30 @@ mod tuning_file_tests {
         let file = &TuningFileStore::at(dir.path()).list().0[0];
         assert!((file.settings.a4 - 437.4).abs() < 1e-3);
         assert_eq!(app.mode_select.selected(), SelectedMode::WorstFirst);
+    }
+
+    #[test]
+    fn test_esc_while_profiling_keeps_the_loaded_profile() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        app.start_profiling();
+        app.finish_profiling();
+        app.handle_key_event(key(KeyCode::Esc)); // A4 kept
+        let loaded = app.profile.as_ref().unwrap().id.clone();
+
+        // Profile again, a few notes, then Esc.
+        app.mode_select.select(SelectedMode::Profile);
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.state(), AppState::Profiling);
+        app.handle_key_event(key(KeyCode::Char('s')));
+        app.handle_key_event(key(KeyCode::Esc));
+
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert_eq!(app.profile.as_ref().map(|p| &p.id), Some(&loaded));
+        let file = &TuningFileStore::at(dir.path()).list().0[0];
+        assert_eq!(file.settings.profile.as_ref().map(|p| &p.id), Some(&loaded));
+        assert_eq!(app.mode_select.selected(), app.default_mode);
     }
 
     #[test]

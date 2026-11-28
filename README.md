@@ -337,6 +337,11 @@ raise, notes lowered by more than 5 cents, and a pitch-raise warning when
 a note must go up more than 20 cents. `Ctrl+S` (or `F2`) uses the value and
 saves it in the tuning file; `Esc` keeps the current A4.
 
+The menu preselects Profile Piano while no profile is loaded (otherwise
+the default mode). `Esc` during a new profiling keeps the profile already
+loaded and linked; the notes measured so far are left in a new, partial
+profile file that is neither loaded nor linked.
+
 Then pianito goes back to the menu, with Worst Notes First selected: a
 profile can be taken (or retaken) without committing to tune. Worst Notes
 First tunes from the loaded profile (the one just made, the tuning file's,
