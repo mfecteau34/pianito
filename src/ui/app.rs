@@ -10,6 +10,7 @@ use crate::audio::{PartialAnalyzer, PitchDetector, SilenceWatchdog};
 use crate::config::EffectiveConfig;
 use crate::tuning::flow::TuningFlow;
 use crate::tuning::order::TuningOrder;
+use crate::tuning::pitch_advice::PitchAdvice;
 use crate::tuning::profile::PianoProfile;
 use crate::tuning::session::{Session, TuningMode};
 use crate::tuning::stretch::{StretchCurve, StretchMode};
@@ -22,8 +23,8 @@ use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     files::{FileEntry, FilesAction},
     mode_select::SelectedMode,
-    CalibrationScreen, CompleteScreen, FilesScreen, ModeSelectScreen, ProfilingScreen,
-    TuningScreen,
+    A4AdviceAction, A4AdviceScreen, CalibrationScreen, CompleteScreen, FilesScreen,
+    ModeSelectScreen, ProfilingScreen, TuningScreen,
 };
 use super::status::{Severity, StatusId, StatusQueue};
 use super::theme::Theme;
@@ -39,6 +40,8 @@ pub enum AppState {
     Calibration,
     /// Profiling all 88 keys.
     Profiling,
+    /// After profiling: the recommended A4, to confirm or edit.
+    A4Advice,
     /// Main tuning screen.
     Tuning,
     /// Session complete.
@@ -61,6 +64,8 @@ pub struct App {
     calibration: CalibrationScreen,
     /// Profiling screen (for profile mode).
     profiling: Option<ProfilingScreen>,
+    /// The A4 recommendation shown after profiling.
+    a4_advice: Option<A4AdviceScreen>,
     /// Piano profile (from profiling mode).
     profile: Option<PianoProfile>,
     /// Tuning screen (created when tuning starts).
@@ -183,6 +188,7 @@ impl App {
             mode_select: ModeSelectScreen::new(),
             calibration: CalibrationScreen::new(),
             profiling: None,
+            a4_advice: None,
             profile: None,
             tuning: None,
             complete: None,
@@ -1182,10 +1188,20 @@ impl App {
             self.do_files_action(action);
             return;
         }
+        // A field being typed in: every key is text or an edit (no `?`/`O`
+        // overlay over it).
+        if self.state == AppState::A4Advice {
+            self.handle_a4_advice_key(key);
+            return;
+        }
         self.handle_key(key.code);
     }
 
     pub fn handle_key(&mut self, key: KeyCode) {
+        if self.state == AppState::A4Advice {
+            self.handle_a4_advice_key(KeyEvent::new(key, KeyModifiers::NONE));
+            return;
+        }
         // An open settings overlay keeps every key (only `o`/`Esc` close
         // it), so `?` can't stack the help on top of it.
         if self.settings.is_open() {
@@ -1206,6 +1222,7 @@ impl App {
             AppState::ModeSelect => self.handle_mode_select_key(key),
             AppState::Calibration => self.handle_calibration_key(key),
             AppState::Profiling => self.handle_profiling_key(key),
+            AppState::A4Advice => self.handle_a4_advice_key(KeyEvent::new(key, KeyModifiers::NONE)),
             AppState::Tuning => self.handle_tuning_key(key),
             AppState::Complete => self.handle_complete_key(key),
         }
@@ -1353,6 +1370,10 @@ impl App {
         let mut profiling = ProfilingScreen::new();
         profiling.set_tolerance(self.tolerance);
         profiling.set_a4_reference(self.configured_a4);
+        // The targets a stretch fitted from this very profile will give
+        // don't exist yet: show the readings only, not the Railsback
+        // stand-in (which the detection still aims at, out of sight).
+        profiling.set_show_target(!self.targets_wait_for_profile());
         self.profiling = Some(profiling);
         self.state = AppState::Profiling;
         self.sync_profiling_target();
@@ -1410,10 +1431,85 @@ impl App {
                 self.autosave_profile();
                 self.sync_profiling_target();
             }
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
+            KeyCode::Esc => {
+                // Back to the menu. What was measured so far is already
+                // autosaved in the profiles folder, but not loaded nor
+                // linked to the tuning file: an unfinished profile.
+                let measured = self
+                    .profiling
+                    .as_ref()
+                    .map(|p| p.profile().progress().0)
+                    .unwrap_or(0);
+                self.reset();
+                if measured > 0 {
+                    self.status.upsert(
+                        StatusId::ResumeWarning,
+                        format!(
+                            "Profiling stopped ({}/88 notes, kept in the profiles folder, not loaded)",
+                            measured
+                        ),
+                        Severity::Info,
+                        Some(Duration::from_secs(10)),
+                        Instant::now(),
+                    );
+                }
+            }
+            KeyCode::Char('q') | KeyCode::Char('Q') => {
                 self.quit();
             }
             _ => {}
+        }
+    }
+
+    /// Whether the final targets need the profile being made: a stretch
+    /// fitted from a profile, none loaded, and no target curve file.
+    fn targets_wait_for_profile(&self) -> bool {
+        self.custom_curve.is_none() && self.stretch_mode.needs_profile() && self.profile.is_none()
+    }
+
+    /// Key in the A4 recommendation: `Ctrl+S` uses the value (saved in the
+    /// open tuning file), `Esc` keeps the current A4; either way, back to
+    /// the menu with Worst Notes First selected.
+    fn handle_a4_advice_key(&mut self, key: KeyEvent) {
+        let Some(screen) = &mut self.a4_advice else {
+            self.state = AppState::ModeSelect;
+            return;
+        };
+        let action = screen.handle_key(key);
+        let message = match action {
+            A4AdviceAction::None => return,
+            A4AdviceAction::Keep => format!(
+                "A4 kept at {:.1} Hz. Worst Notes First tunes from the new profile",
+                self.configured_a4
+            ),
+            A4AdviceAction::Use(a4) => {
+                self.set_configured_a4(a4);
+                format!(
+                    "A4 set to {:.1} Hz. Worst Notes First tunes from the new profile",
+                    a4
+                )
+            }
+        };
+        self.a4_advice = None;
+        self.state = AppState::ModeSelect;
+        self.mode_select.select(SelectedMode::WorstFirst);
+        self.status.upsert(
+            StatusId::ResumeWarning,
+            message,
+            Severity::Info,
+            Some(Duration::from_secs(10)),
+            Instant::now(),
+        );
+    }
+
+    /// Use `a4` from now on, and save it in the open tuning file.
+    fn set_configured_a4(&mut self, a4: f32) {
+        self.configured_a4 = a4;
+        self.temperament = Temperament::with_a4(a4);
+        self.mode_select.set_a4(a4);
+        if let Some(file) = &mut self.current_file {
+            file.settings.a4 = a4;
+            self.save_current_file();
         }
     }
 
@@ -1532,6 +1628,17 @@ impl App {
             // Worst Notes First orders from the targets it will tune to.
             self.reset();
             self.mode_select.select(SelectedMode::WorstFirst);
+
+            // Then the A4 recommendation, from the final targets at the
+            // configured A4.
+            if let Some(profile) = &self.profile {
+                self.temperament = Temperament::with_a4(self.configured_a4);
+                let advice = PitchAdvice::new(profile, self.configured_a4, |midi| {
+                    self.target_for_midi(midi)
+                });
+                self.a4_advice = Some(A4AdviceScreen::new(advice, measured));
+                self.state = AppState::A4Advice;
+            }
             match save_error {
                 Some(e) => self.status.upsert(
                     StatusId::SaveError,
@@ -1901,6 +2008,11 @@ impl App {
             AppState::Profiling => {
                 if let Some(profiling) = &self.profiling {
                     frame.render_widget(profiling, area);
+                }
+            }
+            AppState::A4Advice => {
+                if let Some(screen) = &self.a4_advice {
+                    frame.render_widget(screen, area);
                 }
             }
             AppState::Tuning => {
@@ -3906,6 +4018,8 @@ mod tuning_file_tests {
         app.start_session();
         assert_eq!(app.state(), AppState::Profiling);
         app.finish_profiling();
+        assert_eq!(app.state(), AppState::A4Advice);
+        app.handle_key_event(key(KeyCode::Esc));
         assert_eq!(app.state(), AppState::ModeSelect);
         assert!(app.flow.is_none(), "no tuning session opened");
         assert!(app.profile.is_some(), "the new profile is loaded");
@@ -3913,7 +4027,75 @@ mod tuning_file_tests {
         assert!(app
             .status
             .text_for(StatusId::ResumeWarning)
-            .is_some_and(|t| t.contains("Profile saved")));
+            .is_some_and(|t| t.contains("A4 kept")));
+    }
+
+    /// A profile `cents` off equal temperament at 440 on every key.
+    fn offset_profile(cents: f32) -> PianoProfile {
+        let mut profile = PianoProfile::new();
+        for midi in 21..=108u8 {
+            let et = 440.0 * 2f32.powf((midi as f32 - 69.0) / 12.0);
+            profile.record_note(midi, et * 2f32.powf(cents / 1200.0), cents);
+        }
+        profile
+    }
+
+    #[test]
+    fn test_recommended_a4_is_saved_in_the_tuning_file() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        app.set_stretch_mode(StretchMode::Off);
+        app.start_profiling();
+        // As if all 88 keys had been measured 10 c flat.
+        app.profiling = None;
+        app.cli_profile = Some(offset_profile(-10.0));
+        app.reset();
+        let profile = app.profile.clone().unwrap();
+        let advice = PitchAdvice::new(&profile, 440.0, |m| app.target_for_midi(m));
+        app.a4_advice = Some(A4AdviceScreen::new(advice, 88));
+        app.state = AppState::A4Advice;
+        // 'o' and '?' are text here, not the overlays.
+        app.handle_key_event(key(KeyCode::Char('o')));
+        assert!(!app.settings.is_open());
+        app.handle_key_event(key(KeyCode::Backspace));
+        save_key(&mut app);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!((app.configured_a4 - 437.4).abs() < 1e-3);
+        let file = &TuningFileStore::at(dir.path()).list().0[0];
+        assert!((file.settings.a4 - 437.4).abs() < 1e-3);
+        assert_eq!(app.mode_select.selected(), SelectedMode::WorstFirst);
+    }
+
+    #[test]
+    fn test_esc_while_profiling_goes_back_to_the_menu() {
+        let mut app = App::new();
+        app.mode_select.select(SelectedMode::Profile);
+        app.start_session();
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(!app.should_quit());
+        assert!(app.profiling.is_none());
+    }
+
+    #[test]
+    fn test_target_hidden_only_while_the_curve_waits_for_the_profile() {
+        let mut app = App::new();
+        app.set_stretch_mode(StretchMode::Register);
+        app.start_profiling();
+        assert!(!app.profiling.as_ref().unwrap().shows_target());
+
+        app.profile = Some(offset_profile(0.0));
+        app.start_profiling();
+        assert!(
+            app.profiling.as_ref().unwrap().shows_target(),
+            "profile loaded"
+        );
+
+        let mut app = App::new();
+        app.set_stretch_mode(StretchMode::Railsback);
+        app.start_profiling();
+        assert!(app.profiling.as_ref().unwrap().shows_target(), "railsback");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! UI screens for different application states.
 
+pub mod a4_advice;
 pub mod calibration;
 pub mod complete;
 pub mod file_settings;
@@ -8,6 +9,7 @@ pub mod mode_select;
 pub mod profiling;
 pub mod tuning;
 
+pub use a4_advice::{A4AdviceAction, A4AdviceScreen};
 pub use calibration::CalibrationScreen;
 pub use complete::CompleteScreen;
 pub use files::FilesScreen;

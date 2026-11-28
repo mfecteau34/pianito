@@ -322,6 +322,21 @@ profile is saved under the pianito data directory:
 - macOS: `~/Library/Application Support/pianito/profiles`
 - Linux: `~/.local/share/pianito/profiles` (or `$XDG_DATA_HOME/pianito/profiles`)
 
+While profiling with `--stretch register`, `profile` or `wide` and no
+profile loaded, the final targets don't exist yet (they are fitted from the
+profile being made), so no target or needle is shown: only the note
+detected, its frequency, and whether the reading is stable. In every other
+case the target and the needle are shown as usual.
+
+At the end, pianito recommends an A4, shown as a setting already filled in:
+the piano's own pitch (the median deviation of A2-C7, or of C6-G7 if the
+treble sits lower), rounded down to 0.1 Hz, so the fewest strings go up -
+strings break while being raised. While editing the value, the screen
+shows what it asks: notes raised by more than 2 and 5 cents, the largest
+raise, notes lowered by more than 5 cents, and a pitch-raise warning when
+a note must go up more than 20 cents. `Ctrl+S` (or `F2`) uses the value and
+saves it in the tuning file; `Esc` keeps the current A4.
+
 Then pianito goes back to the menu, with Worst Notes First selected: a
 profile can be taken (or retaken) without committing to tune. Worst Notes
 First tunes from the loaded profile (the one just made, the tuning file's,
@@ -333,7 +348,8 @@ new profile, not the curve the needle used while profiling (Railsback, unless
 `--profile` loaded one).
 
 On the profiling screen: `Space` confirms the current note, `B` goes back,
-`S` skips a note, `Q`/`Esc` quits.
+`S` skips a note, `Esc` goes back to the menu (the notes measured so far
+stay in the profiles folder, but are not loaded), `Q` quits.
 
 Profiling also records each note's partial spectrum, and pianito fits those
 into a per-piano inharmonicity curve. Tune with `--stretch profile` (or

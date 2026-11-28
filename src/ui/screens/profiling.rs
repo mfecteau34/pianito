@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Constraint, Layout, Rect},
+    style::Modifier,
+    text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Widget},
 };
 
@@ -58,7 +60,20 @@ pub struct ProfilingScreen {
     needle_trail: NeedleTrail,
     /// Last render tick, for the smoothing's time step.
     last_tick: Option<Instant>,
+    /// Whether the target (and the needle against it) is shown. Off while
+    /// the final targets can't exist yet: a stretch fitted from the profile
+    /// being made (`register`, `profile`, `wide`) - showing the Railsback
+    /// stand-in would suggest targets that are not the ones tuned to.
+    show_target: bool,
+    /// The current note's latest readings (Hz), for the stability shown
+    /// when the target is hidden.
+    recent_freqs: Vec<f32>,
 }
+
+/// Readings that must agree for a reading to count as stable.
+const STABLE_READINGS: usize = 5;
+/// Spread (cents, highest minus lowest) of those readings to be stable.
+const STABLE_SPREAD_CENTS: f32 = 2.0;
 
 impl ProfilingScreen {
     /// Create a new profiling screen.
@@ -77,7 +92,31 @@ impl ProfilingScreen {
             profile: PianoProfile::new(),
             needle_trail: NeedleTrail::new(),
             last_tick: None,
+            show_target: true,
+            recent_freqs: Vec::new(),
         }
+    }
+
+    /// Show the target and the needle (`true`, the default), or only the
+    /// detected note and frequency.
+    pub fn set_show_target(&mut self, show: bool) {
+        self.show_target = show;
+    }
+
+    /// Whether the target is shown.
+    pub fn shows_target(&self) -> bool {
+        self.show_target
+    }
+
+    /// Whether the latest readings agree (see [`STABLE_SPREAD_CENTS`]).
+    pub fn is_stable(&self) -> bool {
+        if self.recent_freqs.len() < STABLE_READINGS {
+            return false;
+        }
+        let last = &self.recent_freqs[self.recent_freqs.len() - STABLE_READINGS..];
+        let lo = last.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = last.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        lo > 0.0 && cents_between(hi, lo) <= STABLE_SPREAD_CENTS
     }
 
     /// Advance the needle smoothing by one render tick. Between readings
@@ -95,9 +134,10 @@ impl ProfilingScreen {
         }
     }
 
-    /// Start the needle afresh for a new note.
+    /// Start the needle (and the stability readings) afresh for a new note.
     fn reset_needle(&mut self) {
         self.needle_trail = NeedleTrail::new();
+        self.recent_freqs.clear();
     }
 
     /// Set the in-tune tolerance in cents.
@@ -122,6 +162,10 @@ impl ProfilingScreen {
 
     /// Update with detected pitch and the detector's confidence in it.
     pub fn update(&mut self, freq: f32, cents: f32, confidence: f32) {
+        self.recent_freqs.push(freq);
+        if self.recent_freqs.len() > STABLE_READINGS {
+            self.recent_freqs.remove(0);
+        }
         self.current_freq = Some(freq);
         self.current_cents = Some(cents);
         self.current_confidence = Some(confidence);
@@ -465,17 +509,26 @@ impl Widget for &ProfilingScreen {
                 .filter_map(|(i, n)| n.as_ref().map(|note| (i, note.cents)))
                 .collect();
 
-            let piano = Piano::full()
-                .with_deviations(deviations)
-                .current(Some(self.current_note_idx));
-            piano.render(piano_area, buf);
+            let piano = if self.show_target {
+                Piano::full().with_deviations(deviations)
+            } else {
+                // No judgement while the targets don't exist: measured keys
+                // are only marked as done.
+                Piano::full().highlighted(deviations.keys().copied().collect())
+            };
+            piano
+                .current(Some(self.current_note_idx))
+                .render(piano_area, buf);
         }
 
         // Note info panel
-        render_note_info(note, self.target_freq, &self.profile, info_area, buf);
+        let target = self.show_target.then_some(self.target_freq);
+        render_note_info(note, target, &self.profile, info_area, buf);
 
-        // Cents meter
-        if let Some(cents) = self.current_cents {
+        // Cents meter, or the bare reading without a target
+        if !self.show_target {
+            self.render_reading(meter_area, buf);
+        } else if let Some(cents) = self.current_cents {
             let meter = Meter::new(cents)
                 .tolerance(self.tolerance)
                 .smoothed(self.needle_trail.smoothed())
@@ -488,7 +541,7 @@ impl Widget for &ProfilingScreen {
 
         // Help text
         let help_text = format!(
-            "{} Confirm  {} Back  {} Skip  {} Quit",
+            "{} Confirm  {} Back  {} Skip  [Esc] Menu  {} Quit",
             Shortcuts::SPACE,
             Shortcuts::BACK,
             Shortcuts::SKIP,
@@ -501,10 +554,65 @@ impl Widget for &ProfilingScreen {
     }
 }
 
-/// Render note info panel.
+impl ProfilingScreen {
+    /// The reading without a target: the note detected and its frequency,
+    /// and whether the reading has settled.
+    fn render_reading(&self, area: Rect, buf: &mut Buffer) {
+        // Unset (0) until App syncs it: the naming falls back to 440.
+        let a4 = if self.profile.a4_reference > 0.0 {
+            self.profile.a4_reference
+        } else {
+            440.0
+        };
+        let (reading, state) = match self.current_freq {
+            Some(freq) if freq > 0.0 => {
+                let midi = (69.0 + 12.0 * (freq / a4).log2()).round();
+                let name = if (21.0..=108.0).contains(&midi) {
+                    NOTES[midi as usize - 21].display_name()
+                } else {
+                    "?".to_string()
+                };
+                let state = if self.is_stable() {
+                    ("Reading stable: [Space] to record it", Theme::accent())
+                } else {
+                    ("Settling...", Theme::muted())
+                };
+                (format!("{}  {:.2} Hz", name, freq), state)
+            }
+            _ => (
+                "Listening...".to_string(),
+                ("Play the note (strings muted to one)", Theme::muted()),
+            ),
+        };
+        let lines = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                reading,
+                Theme::title().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(state.0, state.1)),
+            Line::from(""),
+            Line::from(Span::styled(
+                "No target yet: the stretch is fitted from this profile.",
+                Theme::muted(),
+            )),
+        ];
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Theme::muted()),
+            )
+            .render(area, buf);
+    }
+}
+
+/// Render note info panel. `target_freq`: `None` when the target is hidden.
 fn render_note_info(
     note: &Note,
-    target_freq: f32,
+    target_freq: Option<f32>,
     profile: &PianoProfile,
     area: Rect,
     buf: &mut Buffer,
@@ -514,12 +622,15 @@ fn render_note_info(
     }
 
     // Note name and target frequency (as synced from App's temperament)
-    let info_line = format!(
-        "{}  Target: {:.1} Hz  Strings: {}",
-        note.display_name(),
-        target_freq,
-        note.strings
-    );
+    let info_line = match target_freq {
+        Some(target) => format!(
+            "{}  Target: {:.1} Hz  Strings: {}",
+            note.display_name(),
+            target,
+            note.strings
+        ),
+        None => format!("{}  Strings: {}", note.display_name(), note.strings),
+    };
 
     let info = Paragraph::new(info_line)
         .style(Theme::accent())
@@ -535,11 +646,15 @@ fn render_note_info(
 
     // Profile summary
     let (completed, total) = profile.progress();
-    let avg_deviation = profile.average_deviation();
-    let summary = format!(
-        "Profiled: {}/{}  Avg deviation: {:.1} cents",
-        completed, total, avg_deviation
-    );
+    let summary = match target_freq {
+        Some(_) => format!(
+            "Profiled: {}/{}  Avg deviation: {:.1} cents",
+            completed,
+            total,
+            profile.average_deviation()
+        ),
+        None => format!("Profiled: {}/{}", completed, total),
+    };
 
     let summary_para = Paragraph::new(summary)
         .style(Theme::muted())
@@ -999,5 +1114,35 @@ mod tests {
         screen.confirm_note();
         let recorded = screen.profile.notes[0].as_ref().expect("A0 recorded").cents;
         assert!((recorded - 6.0).abs() < 1e-4, "recorded {recorded}");
+    }
+
+    #[test]
+    fn test_hidden_target_shows_only_the_reading() {
+        let mut screen = ProfilingScreen::new();
+        screen.set_show_target(false);
+        let text = render_to_string(&screen, 80, 30);
+        assert!(!text.contains("Target:"), "{text}");
+        assert!(!text.contains("Avg deviation"), "{text}");
+        assert!(text.contains("Listening..."), "{text}");
+
+        // A0, read at 27.4 Hz: the note and the frequency, settling first.
+        for _ in 0..STABLE_READINGS - 1 {
+            screen.update(27.4, -6.3, 0.9);
+        }
+        let text = render_to_string(&screen, 80, 30);
+        assert!(text.contains("A0  27.40 Hz"), "{text}");
+        assert!(text.contains("Settling..."), "{text}");
+        screen.update(27.4, -6.3, 0.9);
+        assert!(screen.is_stable());
+        let text = render_to_string(&screen, 80, 30);
+        assert!(text.contains("Reading stable"), "{text}");
+        assert!(!text.contains("-6.3"), "no deviation shown: {text}");
+    }
+
+    #[test]
+    fn test_target_shown_by_default() {
+        let screen = ProfilingScreen::new();
+        assert!(screen.shows_target());
+        assert!(render_to_string(&screen, 80, 30).contains("Target:"));
     }
 }

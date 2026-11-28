@@ -80,7 +80,8 @@ const PROFILING: &[(&str, &str)] = &[
     ("Space", "Confirm note"),
     ("B", "Back"),
     ("S", "Skip note"),
-    ("Q / Esc", "Quit"),
+    ("Esc", "Back to the menu"),
+    ("Q", "Quit"),
 ];
 
 const TUNING: &[(&str, &str)] = &[

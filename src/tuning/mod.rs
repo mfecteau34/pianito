@@ -4,6 +4,7 @@ pub mod flow;
 pub mod inharmonicity;
 pub mod notes;
 pub mod order;
+pub mod pitch_advice;
 pub mod profile;
 pub mod session;
 pub mod stretch;
