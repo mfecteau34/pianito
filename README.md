@@ -202,14 +202,20 @@ a **copy** of the `--target-curve` file (so moving or editing the original
 changes nothing) and a link to the piano's profile.
 
 - `↑/↓` select, `Enter` open, `N` new, `E` edit the name and description,
-  `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
+  `S` edit the settings, `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
   between the name and the description, `Enter` starts a new line in the
   description, `Ctrl+S` (or `F2`) saves, `Esc` cancels.
 - Opening a file restores its settings and profile, then shows the usual
   menu. If the file has an unfinished tuning, a **Resume tuning** entry
   comes first. `Esc` in the menu goes back to the list.
-- Options given on the command line replace the file's settings **and are
-  saved into it**, so you only type them once. A new file starts from the
+- `S` (in the list, or in the menu of the open file) edits the settings:
+  A4, tolerance, max deviation, stretch mode, beep, default mode, the
+  target-curve file (type a path; a copy is kept; empty for none) and the
+  profile (pick a saved one with `←/→`). Numbers are checked against the
+  same ranges as the options. From the menu, the new settings apply at once.
+- Options given on the command line replace the settings of the first file
+  opened (or created) **and are saved into it**, so you only type them once;
+  another file opened later in the same run keeps its own. A new file starts from the
   config file and the options given. To switch something off again:
   `--no-beep`, `--no-quick`, `--no-target-curve`, `--no-profile`.
 - A profile made with Profile Piano is linked to the open file
@@ -232,7 +238,7 @@ Tuning files are JSON files in the pianito data directory
 | `Space` | Confirm current step / note |
 | `B` | Back to previous step / note |
 | `P` | Toggle piano progress display |
-| `N` / `E` / `D` | Tuning-file list: new / edit / delete (confirm with `Y`) |
+| `N` / `E` / `S` / `D` | Tuning-file list: new / edit name and description / settings / delete (confirm with `Y`); `S` also in the menu |
 | `Ctrl+S` | Tuning-file form: save |
 | `?` | Toggle the help overlay |
 | `O` | Show the settings in use (A4, tolerance, stretch, target curve, profile, audio input...); `O` or `Esc` closes it |

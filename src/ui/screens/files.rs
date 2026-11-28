@@ -14,6 +14,7 @@ use ratatui::{
 };
 
 use crate::tuning::tuning_file::TuningFile;
+use crate::ui::screens::file_settings::{ProfileChoice, SettingsForm};
 use crate::ui::theme::Theme;
 
 /// What the user asked for.
@@ -41,6 +42,19 @@ pub enum FilesAction {
     },
     /// Delete the file at this list index (already confirmed).
     Delete(usize),
+    /// Open the settings form for the file at this list index (`App`
+    /// supplies the saved profiles, then calls
+    /// [`FilesScreen::start_settings`]).
+    EditSettings(usize),
+    /// Save these settings into the file at this list index.
+    SaveSettings {
+        /// List index.
+        index: usize,
+        /// The new settings.
+        settings: crate::tuning::tuning_file::TuningSettings,
+    },
+    /// The settings form was closed without saving.
+    SettingsCancelled,
     /// Quit pianito.
     Quit,
 }
@@ -77,6 +91,11 @@ impl TextField {
     /// The text.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Cursor position, in characters.
+    pub fn cursor(&self) -> usize {
+        self.cursor
     }
 
     fn byte_at(&self, char_index: usize) -> usize {
@@ -212,6 +231,10 @@ enum Mode {
     Browse,
     Form(Form),
     ConfirmDelete,
+    Settings {
+        index: usize,
+        form: Box<SettingsForm>,
+    },
 }
 
 /// The start screen.
@@ -260,10 +283,33 @@ impl FilesScreen {
         self.notice = notice;
     }
 
-    /// Whether text is being typed (the form is open): keys like `q`, `o`
+    /// Whether text is being typed (a form is open): keys like `q`, `o`
     /// or `?` are then text, not commands.
     pub fn is_typing(&self) -> bool {
-        matches!(self.mode, Mode::Form(_))
+        matches!(self.mode, Mode::Form(_) | Mode::Settings { .. })
+    }
+
+    /// Open the settings form for the file at `index`, with `profiles` to
+    /// choose from.
+    pub fn start_settings(&mut self, index: usize, profiles: Vec<ProfileChoice>) {
+        if let Some(entry) = self.entries.get(index) {
+            self.selected = index;
+            self.mode = Mode::Settings {
+                index,
+                form: Box::new(SettingsForm::new(
+                    &entry.file.name,
+                    &entry.file.settings,
+                    profiles,
+                )),
+            };
+        }
+    }
+
+    /// Select the file with `id`, if listed.
+    pub fn select_id(&mut self, id: &str) -> Option<usize> {
+        let index = self.entries.iter().position(|e| e.file.id == id)?;
+        self.selected = index;
+        Some(index)
     }
 
     /// Whether a modal step (form or delete confirmation) is open.
@@ -286,6 +332,20 @@ impl FilesScreen {
     pub fn handle_key(&mut self, key: KeyEvent) -> FilesAction {
         match &mut self.mode {
             Mode::Browse => self.handle_browse(key),
+            Mode::Settings { index, form } => {
+                let index = *index;
+                match form.handle_key(key) {
+                    None => FilesAction::None,
+                    Some(Ok(settings)) => {
+                        self.mode = Mode::Browse;
+                        FilesAction::SaveSettings { index, settings }
+                    }
+                    Some(Err(())) => {
+                        self.mode = Mode::Browse;
+                        FilesAction::SettingsCancelled
+                    }
+                }
+            }
             Mode::ConfirmDelete => {
                 self.mode = Mode::Browse;
                 match key.code {
@@ -353,6 +413,9 @@ impl FilesScreen {
                     focus: 0,
                     error: None,
                 });
+            }
+            KeyCode::Char('s') | KeyCode::Char('S') if n > 0 => {
+                return FilesAction::EditSettings(self.selected)
             }
             KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Delete if n > 0 => {
                 self.mode = Mode::ConfirmDelete
@@ -484,7 +547,7 @@ impl Widget for &FilesScreen {
         }
 
         Paragraph::new(Line::from(Span::styled(
-            "[↑/↓] Select  [Enter] Open  [N] New  [E] Edit  [D] Delete  [Q] Quit",
+            "[↑/↓] Select  [Enter] Open  [N] New  [E] Edit name  [S] Settings  [D] Delete  [Q] Quit",
             Theme::muted(),
         )))
         .wrap(Wrap { trim: false })
@@ -502,6 +565,7 @@ impl Widget for &FilesScreen {
                 render_confirm(area, buf, name);
             }
             Mode::Form(form) => render_form(area, buf, form),
+            Mode::Settings { form, .. } => form.as_ref().render(area, buf),
         }
     }
 }

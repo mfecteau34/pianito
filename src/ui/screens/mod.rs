@@ -2,6 +2,7 @@
 
 pub mod calibration;
 pub mod complete;
+pub mod file_settings;
 pub mod files;
 pub mod mode_select;
 pub mod profiling;

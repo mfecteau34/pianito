@@ -62,14 +62,14 @@ const GLOBAL: &[(&str, &str)] = &[
 
 const FILES: &[(&str, &str)] = &[
     ("Enter", "Open the tuning file"),
-    ("N/E/D", "New / edit / delete"),
+    ("N/E/S/D", "New/name/settings/delete"),
     ("Ctrl+S", "Save the form (Tab: field)"),
 ];
 
 const MODE_SELECT: &[(&str, &str)] = &[
     ("↑/↓", "Navigate modes"),
-    ("Tab", "Same as ↓"),
     ("Enter", "Start or resume"),
+    ("S", "Settings of the file"),
     ("Esc", "Back to tuning files"),
     ("Q", "Quit"),
 ];

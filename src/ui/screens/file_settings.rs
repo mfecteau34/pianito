@@ -1,0 +1,607 @@
+//! Form to edit a tuning file's settings: A4, tolerance, max deviation,
+//! stretch mode, beep, default mode, target curve file and profile.
+//!
+//! Numbers and the curve path are typed; the others are choices cycled
+//! with ←/→ (or Space). Saving checks every value and returns the new
+//! [`TuningSettings`]; nothing is written here.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::Modifier,
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
+};
+
+use crate::tuning::stretch::StretchMode;
+use crate::tuning::tuning_file::{ProfileRef, StoredCurve, TuningSettings};
+use crate::ui::screens::files::TextField;
+use crate::ui::theme::Theme;
+
+/// A4 range accepted (Hz): from baroque pitch (415) to modern high pitch.
+pub const A4_RANGE: std::ops::RangeInclusive<f32> = 390.0..=500.0;
+/// Tolerance range (cents), as `--tolerance`.
+pub const TOLERANCE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=50.0;
+/// Max deviation range (cents), as `--max-deviation`.
+pub const MAX_DEVIATION_RANGE: std::ops::RangeInclusive<f32> = 10.0..=400.0;
+
+const STRETCH_MODES: [StretchMode; 5] = [
+    StretchMode::Off,
+    StretchMode::Railsback,
+    StretchMode::Profile,
+    StretchMode::Register,
+    StretchMode::Wide,
+];
+
+/// A profile the form can link: a label for display and the link
+/// (`None` = no profile).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileChoice {
+    /// E.g. "2026-11-27 21:40, 87/88 notes".
+    pub label: String,
+    /// The link.
+    pub reference: Option<ProfileRef>,
+}
+
+const FIELDS: usize = 8;
+const A4: usize = 0;
+const TOLERANCE: usize = 1;
+const MAX_DEVIATION: usize = 2;
+const STRETCH: usize = 3;
+const BEEP: usize = 4;
+const MODE: usize = 5;
+const CURVE: usize = 6;
+const PROFILE: usize = 7;
+
+/// The form.
+#[derive(Debug, Clone)]
+pub struct SettingsForm {
+    /// Name of the file, for the title.
+    file_name: String,
+    original: TuningSettings,
+    a4: TextField,
+    tolerance: TextField,
+    max_deviation: TextField,
+    stretch: usize,
+    beep: bool,
+    quick_mode: bool,
+    /// Path typed; the original copy's source when untouched.
+    curve: TextField,
+    profiles: Vec<ProfileChoice>,
+    profile: usize,
+    focus: usize,
+    error: Option<String>,
+}
+
+fn number(x: f32) -> String {
+    if (x - x.round()).abs() < 0.005 {
+        format!("{:.0}", x)
+    } else {
+        format!("{}", (x * 100.0).round() / 100.0)
+    }
+}
+
+impl SettingsForm {
+    /// A form showing `settings`. `profiles` are the saved profiles to
+    /// choose from (newest first); "none" and the linked profile are added
+    /// if missing.
+    pub fn new(
+        file_name: &str,
+        settings: &TuningSettings,
+        mut profiles: Vec<ProfileChoice>,
+    ) -> Self {
+        profiles.retain(|p| p.reference.is_some());
+        if let Some(linked) = &settings.profile {
+            if !profiles
+                .iter()
+                .any(|p| p.reference.as_ref().map(|r| &r.id) == Some(&linked.id))
+            {
+                profiles.insert(
+                    0,
+                    ProfileChoice {
+                        label: format!("{} (linked)", linked.path),
+                        reference: Some(linked.clone()),
+                    },
+                );
+            }
+        }
+        profiles.insert(
+            0,
+            ProfileChoice {
+                label: "none".to_string(),
+                reference: None,
+            },
+        );
+        let profile = settings
+            .profile
+            .as_ref()
+            .and_then(|linked| {
+                profiles
+                    .iter()
+                    .position(|p| p.reference.as_ref().map(|r| &r.id) == Some(&linked.id))
+            })
+            .unwrap_or(0);
+        Self {
+            file_name: file_name.to_string(),
+            original: settings.clone(),
+            a4: TextField::new(&number(settings.a4), false),
+            tolerance: TextField::new(&number(settings.tolerance), false),
+            max_deviation: TextField::new(&number(settings.max_deviation), false),
+            stretch: STRETCH_MODES
+                .iter()
+                .position(|m| *m == settings.stretch)
+                .unwrap_or(1),
+            beep: settings.beep,
+            quick_mode: settings.quick_mode,
+            curve: TextField::new(
+                &settings
+                    .target_curve
+                    .as_ref()
+                    .map(|c| tilde(&c.source))
+                    .unwrap_or_default(),
+                false,
+            ),
+            profiles,
+            profile,
+            focus: 0,
+            error: None,
+        }
+    }
+
+    fn cycle(&mut self, forward: bool) {
+        let step = |i: usize, n: usize| {
+            if forward {
+                (i + 1) % n
+            } else {
+                (i + n - 1) % n
+            }
+        };
+        match self.focus {
+            STRETCH => self.stretch = step(self.stretch, STRETCH_MODES.len()),
+            BEEP => self.beep = !self.beep,
+            MODE => self.quick_mode = !self.quick_mode,
+            PROFILE => self.profile = step(self.profile, self.profiles.len()),
+            _ => {}
+        }
+    }
+
+    fn text_field(&mut self) -> Option<&mut TextField> {
+        match self.focus {
+            A4 => Some(&mut self.a4),
+            TOLERANCE => Some(&mut self.tolerance),
+            MAX_DEVIATION => Some(&mut self.max_deviation),
+            CURVE => Some(&mut self.curve),
+            _ => None,
+        }
+    }
+
+    /// Feed a key. `Some(Ok(settings))` when saved, `Some(Err(()))` when
+    /// cancelled, `None` while editing.
+    pub fn handle_key(&mut self, key: KeyEvent) -> Option<Result<TuningSettings, ()>> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S')))
+            || key.code == KeyCode::F(2)
+        {
+            return match self.validate() {
+                Ok(settings) => Some(Ok(settings)),
+                Err(e) => {
+                    self.error = Some(e);
+                    None
+                }
+            };
+        }
+        match key.code {
+            KeyCode::Esc => return Some(Err(())),
+            KeyCode::Up | KeyCode::BackTab => self.focus = (self.focus + FIELDS - 1) % FIELDS,
+            KeyCode::Down | KeyCode::Tab | KeyCode::Enter => self.focus = (self.focus + 1) % FIELDS,
+            _ => {
+                self.error = None;
+                let is_text = self.text_field().is_some();
+                if is_text {
+                    if let Some(field) = self.text_field() {
+                        field.handle(&key);
+                    }
+                } else {
+                    match key.code {
+                        KeyCode::Left => self.cycle(false),
+                        KeyCode::Right | KeyCode::Char(' ') => self.cycle(true),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn parse(
+        field: &TextField,
+        what: &str,
+        range: std::ops::RangeInclusive<f32>,
+    ) -> Result<f32, String> {
+        let text = field.text().trim().replace(',', ".");
+        let value: f32 = text
+            .parse()
+            .map_err(|_| format!("{}: \"{}\" is not a number", what, field.text().trim()))?;
+        if !range.contains(&value) {
+            return Err(format!(
+                "{} must be between {} and {}",
+                what,
+                number(*range.start()),
+                number(*range.end())
+            ));
+        }
+        Ok(value)
+    }
+
+    fn validate(&self) -> Result<TuningSettings, String> {
+        let a4 = Self::parse(&self.a4, "A4", A4_RANGE)?;
+        let tolerance = Self::parse(&self.tolerance, "Tolerance", TOLERANCE_RANGE)?;
+        let max_deviation = Self::parse(&self.max_deviation, "Max deviation", MAX_DEVIATION_RANGE)?;
+        let path = self.curve.text().trim();
+        let target_curve = if path.is_empty() {
+            None
+        } else if self
+            .original
+            .target_curve
+            .as_ref()
+            .is_some_and(|c| c.source == path || c.source == expand_home(path))
+        {
+            // Untouched: keep the copy, even if the original is gone.
+            self.original.target_curve.clone()
+        } else {
+            let expanded = expand_home(path);
+            Some(
+                StoredCurve::from_file(std::path::Path::new(&expanded))
+                    .map_err(|e| e.to_string())?,
+            )
+        };
+        Ok(TuningSettings {
+            a4,
+            tolerance,
+            max_deviation,
+            stretch: STRETCH_MODES[self.stretch],
+            beep: self.beep,
+            quick_mode: self.quick_mode,
+            target_curve,
+            profile: self.profiles[self.profile].reference.clone(),
+        })
+    }
+
+    fn hint(&self) -> &'static str {
+        match self.focus {
+            A4 => "Concert pitch is 440 Hz (390-500).",
+            TOLERANCE => "In-tune zone either side of the target, in cents (0.5-50; 2 is a good start).",
+            MAX_DEVIATION => "Readings further than this from the target are ignored (10-400; 80 keeps the previous key off the needle).",
+            STRETCH => "railsback: generic. register / wide / profile: fitted from the profile (tuning needs one).",
+            BEEP => "Beep once when a string enters the in-tune zone.",
+            MODE => "Mode preselected in the menu.",
+            CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
+            _ => "The piano's profile: register, wide and profile fit their curve from it.",
+        }
+    }
+}
+
+/// `$HOME/x` → `~/x`, for display.
+fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&format!("{}/", home)) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_string(),
+    }
+}
+
+/// `~/x` → `$HOME/x`.
+fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) => format!("{}/{}", home, rest),
+        _ => path.to_string(),
+    }
+}
+
+impl Widget for &SettingsForm {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let width = area.width.saturating_sub(4).min(100);
+        let height = 18u16.min(area.height);
+        let popup = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        Clear.render(popup, buf);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Theme::border())
+            .title(format!(" Settings: {} ", self.file_name))
+            .title_style(Theme::title());
+        let inner = block.inner(popup);
+        block.render(popup, buf);
+        if inner.height < 12 || inner.width < 40 {
+            return;
+        }
+
+        let label_width = 22u16;
+        let value_x = inner.x + 1 + label_width;
+        let value_width = inner.width.saturating_sub(label_width + 2);
+        let choice = |text: &str| format!("◀ {} ▶", text);
+        let stretch_name = format!("{:?}", STRETCH_MODES[self.stretch]).to_lowercase();
+        let rows: [(&str, Option<&TextField>, String); FIELDS] = [
+            ("A4 reference (Hz)", Some(&self.a4), String::new()),
+            ("Tolerance (c)", Some(&self.tolerance), String::new()),
+            (
+                "Max deviation (c)",
+                Some(&self.max_deviation),
+                String::new(),
+            ),
+            ("Stretch", None, choice(&stretch_name)),
+            (
+                "Lock beep",
+                None,
+                choice(if self.beep { "on" } else { "off" }),
+            ),
+            (
+                "Default mode",
+                None,
+                choice(if self.quick_mode {
+                    "Quick Tune"
+                } else {
+                    "Concert Pitch"
+                }),
+            ),
+            ("Target curve file", Some(&self.curve), String::new()),
+            ("Profile", None, choice(&self.profiles[self.profile].label)),
+        ];
+        for (i, (label, field, text)) in rows.iter().enumerate() {
+            let y = inner.y + 1 + i as u16;
+            let focused = i == self.focus;
+            let label_style = if focused {
+                Theme::selected().add_modifier(Modifier::BOLD)
+            } else {
+                Theme::accent()
+            };
+            buf.set_string(
+                inner.x + 1,
+                y,
+                format!("{}{}", if focused { "▶ " } else { "  " }, label),
+                label_style,
+            );
+            let value_area = Rect::new(value_x, y, value_width, 1);
+            match field {
+                Some(field) => {
+                    let shown = if i == CURVE && field.text().is_empty() {
+                        "(none)"
+                    } else {
+                        ""
+                    };
+                    if !shown.is_empty() && !focused {
+                        buf.set_string(value_x, y, shown, Theme::muted());
+                    } else {
+                        render_one_line(field, focused, value_area, buf);
+                    }
+                }
+                None => {
+                    buf.set_stringn(
+                        value_x,
+                        y,
+                        text,
+                        value_width as usize,
+                        if focused {
+                            Theme::selected()
+                        } else {
+                            ratatui::style::Style::default()
+                        },
+                    );
+                }
+            }
+        }
+
+        let bottom = Rect::new(
+            inner.x + 1,
+            inner.y + 1 + FIELDS as u16 + 1,
+            inner.width - 2,
+            inner.height.saturating_sub(FIELDS as u16 + 2),
+        );
+        let mut lines = vec![Line::from(Span::styled(self.hint(), Theme::muted()))];
+        if let Some(error) = &self.error {
+            lines.push(Line::from(Span::styled(error.clone(), Theme::warning())));
+        }
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "[↑/↓] Field  [←/→] Change  [Ctrl+S] Save  [Esc] Cancel",
+            Theme::accent(),
+        )));
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .render(bottom, buf);
+    }
+}
+
+/// One-line text field: scrolled so the cursor stays visible.
+fn render_one_line(field: &TextField, focused: bool, area: Rect, buf: &mut Buffer) {
+    let chars: Vec<char> = field.text().chars().collect();
+    let cursor = field.cursor();
+    let width = area.width as usize;
+    let first = (cursor + 1).saturating_sub(width);
+    let shown: String = chars.iter().skip(first).take(width).collect();
+    buf.set_string(area.x, area.y, &shown, ratatui::style::Style::default());
+    if focused {
+        let x = area.x + (cursor - first) as u16;
+        if x < area.x + area.width {
+            buf[(x, area.y)].set_style(Theme::selected().add_modifier(Modifier::REVERSED));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn save() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+    }
+
+    fn settings() -> TuningSettings {
+        TuningSettings {
+            a4: 440.0,
+            tolerance: 2.0,
+            max_deviation: 80.0,
+            stretch: StretchMode::Register,
+            beep: false,
+            quick_mode: false,
+            target_curve: Some(StoredCurve {
+                source: "/gone/retouche-5c.csv".into(),
+                content: "A4, 0\n".into(),
+            }),
+            profile: None,
+        }
+    }
+
+    fn clear_and_type(form: &mut SettingsForm, text: &str) {
+        for _ in 0..20 {
+            form.handle_key(key(KeyCode::Backspace));
+        }
+        for c in text.chars() {
+            form.handle_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    #[test]
+    fn test_unchanged_save_gives_the_same_settings() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        assert_eq!(form.handle_key(save()), Some(Ok(settings())));
+    }
+
+    #[test]
+    fn test_edit_numbers_and_choices() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        clear_and_type(&mut form, "442,5"); // decimal comma accepted
+        form.handle_key(key(KeyCode::Down));
+        clear_and_type(&mut form, "3");
+        form.handle_key(key(KeyCode::Down));
+        form.handle_key(key(KeyCode::Down)); // stretch
+        form.handle_key(key(KeyCode::Right)); // register -> wide
+        form.handle_key(key(KeyCode::Down));
+        form.handle_key(key(KeyCode::Char(' '))); // beep on
+        form.handle_key(key(KeyCode::Down));
+        form.handle_key(key(KeyCode::Left)); // quick
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert_eq!(saved.a4, 442.5);
+        assert_eq!(saved.tolerance, 3.0);
+        assert_eq!(saved.stretch, StretchMode::Wide);
+        assert!(saved.beep && saved.quick_mode);
+        assert_eq!(
+            saved.target_curve,
+            settings().target_curve,
+            "untouched copy kept"
+        );
+    }
+
+    #[test]
+    fn test_out_of_range_and_bad_numbers_are_refused() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        form.handle_key(key(KeyCode::Down));
+        clear_and_type(&mut form, "0.1");
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("between 0.5 and 50"));
+        clear_and_type(&mut form, "abc");
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form.error.as_deref().unwrap().contains("not a number"));
+    }
+
+    #[test]
+    fn test_curve_cleared_or_replaced() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("new.csv");
+        std::fs::write(&path, "A0, -20\nA4, 0\n").unwrap();
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for _ in 0..CURVE {
+            form.handle_key(key(KeyCode::Down));
+        }
+        for _ in 0..40 {
+            form.handle_key(key(KeyCode::Backspace));
+        }
+        assert_eq!(form.handle_key(save()).unwrap().unwrap().target_curve, None);
+        for c in path.display().to_string().chars() {
+            form.handle_key(key(KeyCode::Char(c)));
+        }
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert_eq!(saved.target_curve.unwrap().source_name(), "new.csv");
+        // A bad path is refused with the reason.
+        form.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form.error.as_deref().unwrap().contains("cannot read"));
+    }
+
+    #[test]
+    fn test_profile_choice() {
+        let p = ProfileRef {
+            path: "/p/a.json".into(),
+            id: "a".into(),
+        };
+        let choices = vec![ProfileChoice {
+            label: "2026-11-27, 87/88 notes".into(),
+            reference: Some(p.clone()),
+        }];
+        let mut form = SettingsForm::new("P", &settings(), choices);
+        form.handle_key(key(KeyCode::Up)); // wraps from A4 to Profile
+        assert_eq!(form.focus, PROFILE);
+        form.handle_key(key(KeyCode::Right));
+        assert_eq!(form.handle_key(save()).unwrap().unwrap().profile, Some(p));
+    }
+
+    #[test]
+    fn test_linked_profile_not_in_list_is_kept() {
+        let mut s = settings();
+        s.profile = Some(ProfileRef {
+            path: "/elsewhere/p.json".into(),
+            id: "x".into(),
+        });
+        let mut form = SettingsForm::new("P", &s, vec![]);
+        assert_eq!(form.handle_key(save()).unwrap().unwrap().profile, s.profile);
+    }
+
+    #[test]
+    fn test_esc_cancels() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        assert_eq!(form.handle_key(key(KeyCode::Esc)), Some(Err(())));
+    }
+
+    #[test]
+    fn test_renders_every_field() {
+        let form = SettingsForm::new("Étude salon", &settings(), vec![]);
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        (&form).render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for s in [
+            "Settings: Étude salon",
+            "A4 reference",
+            "440",
+            "◀ register ▶",
+            "◀ off ▶",
+            "Concert Pitch",
+            "retouche-5c.csv",
+            "◀ none ▶",
+            "[Ctrl+S] Save",
+        ] {
+            assert!(text.contains(s), "{s} missing:\n{text}");
+        }
+    }
+}

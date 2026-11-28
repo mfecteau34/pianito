@@ -161,6 +161,8 @@ pub struct App {
     current_file: Option<TuningFile>,
     /// The open file's unfinished session, offered as "Resume tuning".
     resumable: Option<Session>,
+    /// The settings form was opened from the menu: go back to it after.
+    settings_from_menu: bool,
     /// Sessions to look in instead of the user's saved ones (tests only).
     #[cfg(test)]
     test_sessions: Vec<Session>,
@@ -214,6 +216,7 @@ impl App {
             base_settings: None,
             current_file: None,
             resumable: None,
+            settings_from_menu: false,
             #[cfg(test)]
             test_sessions: Vec::new(),
         }
@@ -443,6 +446,48 @@ impl App {
         match action {
             FilesAction::None => {}
             FilesAction::Quit => self.quit(),
+            FilesAction::EditSettings(index) => {
+                let choices = self.profile_choices();
+                self.files.start_settings(index, choices);
+            }
+            FilesAction::SettingsCancelled => {
+                if std::mem::take(&mut self.settings_from_menu) {
+                    if let Some(file) = self.selected_file() {
+                        self.open_file(file);
+                    }
+                }
+            }
+            FilesAction::SaveSettings { index, settings } => {
+                let Some(mut file) = self.files.entries().get(index).map(|e| e.file.clone()) else {
+                    return;
+                };
+                file.settings = settings;
+                file.modified_at = chrono::Utc::now();
+                if let Some(store) = &self.store {
+                    if let Err(e) = store.save(&file) {
+                        self.status.upsert(
+                            StatusId::SaveError,
+                            format!("Tuning file not saved: {}", e),
+                            Severity::Warning,
+                            None,
+                            Instant::now(),
+                        );
+                        return;
+                    }
+                }
+                self.refresh_files(Some(&file.id));
+                if std::mem::take(&mut self.settings_from_menu) {
+                    self.open_file(file);
+                } else {
+                    self.status.upsert(
+                        StatusId::ResumeWarning,
+                        format!("Settings of \"{}\" saved", file.name),
+                        Severity::Info,
+                        Some(Duration::from_secs(5)),
+                        Instant::now(),
+                    );
+                }
+            }
             FilesAction::Open(index) => {
                 if let Some(entry) = self.files.entries().get(index) {
                     let file = entry.file.clone();
@@ -454,8 +499,9 @@ impl App {
                     .base_settings
                     .clone()
                     .unwrap_or_else(|| crate::config::Config::default().base_settings());
-                // The options typed for this run go into the new file.
-                self.overrides.apply(&mut settings);
+                // The options typed for this run go into the new file
+                // (once: see `open_file`).
+                std::mem::take(&mut self.overrides).apply(&mut settings);
                 let file = TuningFile::new(name, description, settings);
                 if let Some(store) = &self.store {
                     if let Err(e) = store.save(&file) {
@@ -520,7 +566,9 @@ impl App {
     /// profile, then show the menu, with "Resume tuning" if it has an
     /// unfinished session.
     pub fn open_file(&mut self, mut file: TuningFile) {
-        let changed = self.overrides.apply(&mut file.settings);
+        // The command line is for the first file opened (or created) only:
+        // another file opened later in the same run keeps its own settings.
+        let changed = std::mem::take(&mut self.overrides).apply(&mut file.settings);
         let settings = file.settings.clone();
 
         let target_curve = match &settings.target_curve {
@@ -603,6 +651,58 @@ impl App {
         self.resumable = Session::latest_unfinished_for(&sessions, &id).cloned();
         self.mode_select
             .set_resume(self.resumable.as_ref().map(Self::session_summary));
+    }
+
+    /// The file selected in the list.
+    fn selected_file(&self) -> Option<TuningFile> {
+        let id = self.current_file.as_ref().map(|f| f.id.clone());
+        let entries = self.files.entries();
+        id.and_then(|id| entries.iter().find(|e| e.file.id == id))
+            .or_else(|| entries.first())
+            .map(|e| e.file.clone())
+    }
+
+    /// Saved profiles the settings form can link, newest first.
+    fn profile_choices(&self) -> Vec<crate::ui::screens::file_settings::ProfileChoice> {
+        #[cfg(test)]
+        let profiles: Vec<PianoProfile> = Vec::new();
+        #[cfg(not(test))]
+        let profiles = PianoProfile::list_all().unwrap_or_default();
+        profiles
+            .into_iter()
+            .filter_map(|p| {
+                let path = p.saved_path()?;
+                let measured = p.notes.iter().filter(|n| n.is_some()).count();
+                Some(crate::ui::screens::file_settings::ProfileChoice {
+                    label: format!(
+                        "{}, {}/88 notes",
+                        p.created_at
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M"),
+                        measured
+                    ),
+                    reference: Some(ProfileRef {
+                        path: path.display().to_string(),
+                        id: p.id.clone(),
+                    }),
+                })
+            })
+            .collect()
+    }
+
+    /// From the menu: edit the open file's settings, then come back to the
+    /// menu with them applied.
+    fn edit_settings_from_menu(&mut self) {
+        let Some(id) = self.current_file.as_ref().map(|f| f.id.clone()) else {
+            return;
+        };
+        self.back_to_files();
+        // Keep the file as "current" for the way back (cancel reopens it).
+        if let Some(index) = self.files.select_id(&id) {
+            self.current_file = self.files.entries().get(index).map(|e| e.file.clone());
+            self.settings_from_menu = true;
+            self.do_files_action(FilesAction::EditSettings(index));
+        }
     }
 
     /// Back from the menu to the tuning-file list.
@@ -1080,6 +1180,9 @@ impl App {
                 }
             }
             KeyCode::Esc if self.store.is_some() => self.back_to_files(),
+            KeyCode::Char('s') | KeyCode::Char('S') if self.current_file.is_some() => {
+                self.edit_settings_from_menu()
+            }
             KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
                 self.quit();
             }
@@ -3690,6 +3793,88 @@ mod tuning_file_tests {
         let file = &TuningFileStore::at(dir.path()).list().0[0];
         let linked = file.settings.profile.as_ref().expect("profile linked");
         assert_eq!(Some(&linked.id), app.profile.as_ref().map(|p| &p.id));
+    }
+
+    fn set_tolerance_in_form(app: &mut App, value: &str) {
+        app.handle_key_event(key(KeyCode::Down)); // A4 -> tolerance
+        for _ in 0..10 {
+            app.handle_key_event(key(KeyCode::Backspace));
+        }
+        type_text(app, value);
+    }
+
+    #[test]
+    fn test_settings_edited_from_the_list_are_saved() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("P", "", base())).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Char('s')));
+        assert!(app.files.is_typing());
+        set_tolerance_in_form(&mut app, "q3"); // 'q' is text here, and invalid
+        save_key(&mut app);
+        assert!(app.files.is_typing(), "invalid value: form stays open");
+        assert!(!app.should_quit());
+        app.handle_key_event(key(KeyCode::Home));
+        app.handle_key_event(key(KeyCode::Delete));
+        save_key(&mut app);
+        assert_eq!(app.state(), AppState::Files);
+        assert_eq!(store.list().0[0].settings.tolerance, 3.0);
+    }
+
+    #[test]
+    fn test_settings_edited_from_the_menu_apply_at_once() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "P", "");
+        assert_eq!(app.tolerance, 2.0);
+        app.handle_key(KeyCode::Char('s'));
+        assert_eq!(app.state(), AppState::Files);
+        set_tolerance_in_form(&mut app, "1.5");
+        save_key(&mut app);
+        assert_eq!(app.state(), AppState::ModeSelect, "back to the menu");
+        assert_eq!(app.current_file().unwrap().name, "P");
+        assert_eq!(app.tolerance, 1.5);
+
+        // Esc from the form also goes back to the menu, unchanged.
+        app.handle_key(KeyCode::Char('s'));
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert_eq!(app.tolerance, 1.5);
+    }
+
+    #[test]
+    fn test_command_line_applies_to_the_first_file_opened_only() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut a = TuningFile::new("A", "", base());
+        a.modified_at = chrono::Utc::now();
+        let mut b = TuningFile::new("B", "", base());
+        b.modified_at = chrono::Utc::now() - chrono::Duration::days(1);
+        store.save(&a).unwrap();
+        store.save(&b).unwrap();
+        let overrides = SettingOverrides {
+            tolerance: Some(4.0),
+            ..Default::default()
+        };
+        let mut app = app_with(&dir, overrides);
+        app.handle_key_event(key(KeyCode::Enter)); // A
+        assert_eq!(app.tolerance, 4.0);
+        app.handle_key(KeyCode::Esc);
+        app.handle_key_event(key(KeyCode::Down));
+        app.handle_key_event(key(KeyCode::Enter)); // B
+        assert_eq!(app.current_file().unwrap().name, "B");
+        assert_eq!(app.tolerance, 2.0, "B keeps its own");
+        let saved: Vec<_> = store.list().0;
+        let tol = |name: &str| {
+            saved
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .settings
+                .tolerance
+        };
+        assert_eq!((tol("A"), tol("B")), (4.0, 2.0));
     }
 
     #[test]
