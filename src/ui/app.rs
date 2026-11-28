@@ -316,7 +316,7 @@ impl App {
             ),
             _ => (
                 format!(
-                    "Stretch {}: no profile loaded - Railsback until you profile (or use --profile)",
+                    "--stretch {}: Railsback until a profile (profile now, or --profile)",
                     mode
                 ),
                 Severity::Warning,
@@ -390,8 +390,7 @@ impl App {
         if self.watchdog.is_idle(now) {
             self.status.upsert(
                 StatusId::SilenceWatchdog,
-                "No audio input detected - check microphone permissions \
-                 (System Settings > Privacy > Microphone)",
+                "No audio input detected - check the microphone permissions",
                 Severity::Warning,
                 None,
                 now,
@@ -1207,7 +1206,19 @@ impl App {
                     Severity::Warning => Theme::warning(),
                     Severity::Info => Theme::muted(),
                 };
-                let status_line = Paragraph::new(msg).style(style);
+                // A message wider than the border also takes the row above
+                // it, so it is never cut.
+                let status_area =
+                    if msg.chars().count() > status_area.width as usize && area.height > 4 {
+                        let two = Rect::new(status_area.x, status_area.y - 1, status_area.width, 2);
+                        frame.render_widget(ratatui::widgets::Clear, two);
+                        two
+                    } else {
+                        status_area
+                    };
+                let status_line = Paragraph::new(msg)
+                    .style(style)
+                    .wrap(ratatui::widgets::Wrap { trim: true });
                 frame.render_widget(status_line, status_area);
             }
         }
@@ -2190,6 +2201,52 @@ mod tests {
         app.handle_key(KeyCode::Esc);
         assert!(!app.help.is_open());
         assert!(!app.should_quit(), "Esc must close the overlay, not quit");
+    }
+
+    fn screen_text(app: &App, width: u16, height: u16) -> String {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| app.render(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_profile_stretch_warning_fits_one_status_row() {
+        for mode in [
+            StretchMode::Profile,
+            StretchMode::Register,
+            StretchMode::Wide,
+        ] {
+            let mut config = test_config(440.0);
+            config.stretch = mode;
+            let app = App::with_config(&config);
+            let (msg, _) = app.status.current().expect("warning shown");
+            assert!(msg.chars().count() <= 76, "{} chars: {}", msg.len(), msg);
+        }
+    }
+
+    #[test]
+    fn test_long_status_message_wraps_instead_of_being_cut() {
+        let mut app = App::new();
+        let msg = "Audio input error: a deliberately long message that cannot fit on \
+                   one row of an eighty-column terminal - END";
+        app.set_audio_warning(msg.to_string());
+        let text = screen_text(&app, 80, 24);
+        let joined = text
+            .lines()
+            .map(|l| l.trim_matches(|c| c == '│' || c == '└' || c == '┘' || c == '─'))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let joined = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(joined.contains("terminal - END"), "{}", text);
     }
 
     #[test]

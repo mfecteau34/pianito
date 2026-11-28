@@ -120,7 +120,7 @@ impl Widget for &ModeSelectScreen {
 
         // Layout: title area, mode options, help text
         let chunks = Layout::vertical([
-            Constraint::Length(3), // Title
+            Constraint::Length(1), // Title
             Constraint::Length(1), // Spacer
             Constraint::Min(8),    // Mode options
             Constraint::Length(3), // Help text
@@ -139,8 +139,14 @@ impl Widget for &ModeSelectScreen {
             SelectedMode::ConcertPitch,
             SelectedMode::Profile,
         ];
-        let option_height = 4;
         let options_area = chunks[2];
+        // Two description lines when the three boxes fit with them (a
+        // stock 80x24 terminal does), else one.
+        let option_height = if options_area.height >= 3 * 5 + 2 {
+            5
+        } else {
+            4
+        };
 
         for (i, mode) in modes.iter().enumerate() {
             let is_selected = *mode == self.selected;
@@ -203,22 +209,85 @@ fn render_mode_option(mode: SelectedMode, is_selected: bool, area: Rect, buf: &m
         title_style.add_modifier(Modifier::BOLD),
     );
 
-    // Description (wrapped if needed)
+    // Description, word-wrapped over the lines left under the title; cut
+    // with "…" only if even those can't hold it.
     if inner.height >= 2 && inner.width > 4 {
-        let desc = mode.description();
-        let max_width = inner.width.saturating_sub(2) as usize;
-        let truncated = if desc.len() > max_width {
-            format!("{}...", &desc[..max_width.saturating_sub(3)])
-        } else {
-            desc.to_string()
-        };
-        buf.set_string(inner.x + 2, inner.y + 1, &truncated, Theme::muted());
+        let width = inner.width.saturating_sub(2) as usize;
+        let max_lines = inner.height.saturating_sub(1) as usize;
+        for (i, line) in wrap_words(mode.description(), width, max_lines)
+            .iter()
+            .enumerate()
+        {
+            buf.set_string(inner.x + 2, inner.y + 1 + i as u16, line, Theme::muted());
+        }
     }
+}
+
+/// Word-wrap `text` into at most `max_lines` lines of `width` characters.
+/// When it doesn't fit, the last line ends with "…".
+fn wrap_words(text: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let needed = if current.is_empty() {
+            word.chars().count()
+        } else {
+            current.chars().count() + 1 + word.chars().count()
+        };
+        if needed > width && !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.len() > max_lines && max_lines > 0 {
+        lines.truncate(max_lines);
+        let last = lines.last_mut().expect("max_lines > 0");
+        let keep = width.saturating_sub(1).min(last.chars().count());
+        *last = last.chars().take(keep).collect::<String>() + "…";
+    }
+    lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_wrap_words() {
+        assert_eq!(wrap_words("one two three", 7, 3), vec!["one two", "three"]);
+        assert_eq!(wrap_words("one two three", 7, 1), vec!["one tw…"]);
+    }
+
+    #[test]
+    fn test_descriptions_are_not_cut_at_80x24() {
+        let screen = ModeSelectScreen::new();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        (&screen).render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(!text.contains('…'), "{}", text);
+        for ending in [
+            "regular maintenance.",
+            "close to pitch.",
+            "temperament octave.",
+        ] {
+            assert!(text.contains(ending), "missing {:?} in {}", ending, text);
+        }
+    }
 
     #[test]
     fn test_selected_mode_maps_to_tuning_mode() {

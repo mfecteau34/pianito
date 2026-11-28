@@ -8,7 +8,7 @@ use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Padding, Paragraph, Widget, Wrap},
+    widgets::{Block, Borders, Clear, Padding, Paragraph, Widget},
 };
 
 use crate::ui::theme::Theme;
@@ -85,10 +85,59 @@ const LABEL_WIDTH: usize = 15;
 /// Width of the source (CLI flag) column, including its trailing gap.
 const SOURCE_WIDTH: usize = 17;
 
+/// Footer under the rows.
+const FOOTER: &str = "Read-only: set with CLI flags or the config file.  [O] or [Esc] Close";
+
+/// Widest the popup gets on a large terminal.
+const MAX_POPUP_WIDTH: u16 = 110;
+
 impl Widget for SettingsView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let height = (self.rows.len() as u16).saturating_add(6);
-        let popup = centered_rect(area, 76, height);
+        // As wide as the terminal allows (2 columns of margin): a value that
+        // still doesn't fit wraps under its column, it is never cut.
+        let popup_width = area.width.saturating_sub(2).min(MAX_POPUP_WIDTH);
+        // Borders and horizontal padding take 4 columns.
+        let value_width = (popup_width as usize)
+            .saturating_sub(4 + LABEL_WIDTH + SOURCE_WIDTH)
+            .max(1);
+
+        let indent = " ".repeat(LABEL_WIDTH + SOURCE_WIDTH);
+        let mut lines: Vec<Line> = vec![Line::from(vec![
+            Span::styled(format!("{:<LABEL_WIDTH$}", "Setting"), Theme::muted()),
+            Span::styled(
+                format!("{:<SOURCE_WIDTH$}", "Flag / source"),
+                Theme::muted(),
+            ),
+            Span::styled("Value", Theme::muted()),
+        ])];
+        for (label, source, value) in self.rows {
+            for (i, part) in wrap_value(value, value_width).into_iter().enumerate() {
+                lines.push(if i == 0 {
+                    Line::from(vec![
+                        Span::styled(format!("{:<LABEL_WIDTH$}", label), Theme::accent()),
+                        Span::styled(format!("{:<SOURCE_WIDTH$}", source), Theme::muted()),
+                        Span::raw(part),
+                    ])
+                } else {
+                    Line::from(vec![Span::raw(indent.clone()), Span::raw(part)])
+                });
+            }
+        }
+
+        let footer: Vec<Line> = std::iter::once(Line::from(""))
+            .chain(
+                wrap_value(FOOTER, (popup_width as usize).saturating_sub(4).max(1))
+                    .into_iter()
+                    .map(|l| Line::from(Span::styled(l, Theme::muted()))),
+            )
+            .collect();
+        let footer_height = footer.len() as u16;
+
+        // Rows + footer + borders.
+        let height = (lines.len() as u16)
+            .saturating_add(footer_height)
+            .saturating_add(2);
+        let popup = centered_rect(area, popup_width, height);
         Clear.render(popup, buf);
 
         let block = Block::default()
@@ -105,50 +154,38 @@ impl Widget for SettingsView<'_> {
         }
 
         let [rows_area, footer_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
-
-        let value_width = (rows_area.width as usize).saturating_sub(LABEL_WIDTH + SOURCE_WIDTH);
-        let lines: Vec<Line> = self
-            .rows
-            .iter()
-            .map(|(label, source, value)| {
-                let value = keep_end(value, value_width);
-                Line::from(vec![
-                    Span::styled(format!("{:<LABEL_WIDTH$}", label), Theme::accent()),
-                    Span::styled(format!("{:<SOURCE_WIDTH$}", source), Theme::muted()),
-                    Span::raw(value),
-                ])
-            })
-            .collect();
-        let header = Line::from(vec![
-            Span::styled(format!("{:<LABEL_WIDTH$}", "Setting"), Theme::muted()),
-            Span::styled(
-                format!("{:<SOURCE_WIDTH$}", "Flag / source"),
-                Theme::muted(),
-            ),
-            Span::styled("Value", Theme::muted()),
-        ]);
-        let lines: Vec<Line> = std::iter::once(header).chain(lines).collect();
+            Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)]).areas(inner);
         Paragraph::new(lines).render(rows_area, buf);
 
-        Paragraph::new(Line::from(Span::styled(
-            "Read-only: set with CLI flags or the config file.   [O] or [Esc] Close",
-            Theme::muted(),
-        )))
-        .wrap(Wrap { trim: false })
-        .render(footer_area, buf);
+        Paragraph::new(footer).render(footer_area, buf);
     }
 }
 
-/// `value` cut to `width` characters, keeping its end (a path's file name
-/// matters more than its leading folders) behind a leading `…`.
-fn keep_end(value: &str, width: usize) -> String {
-    let len = value.chars().count();
-    if len <= width || width == 0 {
-        return value.to_string();
+/// Split `value` into lines of at most `width` characters, breaking after
+/// a space or a `/` when one falls in the line (words, path components),
+/// mid-word only when none does. Nothing is dropped.
+fn wrap_value(value: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while chars.len() - start > width {
+        let window = &chars[start..start + width + 1];
+        let cut = window[..=width]
+            .iter()
+            .rposition(|&c| c == ' ' || c == '/')
+            .filter(|&i| i > 0)
+            .map(|i| i + 1)
+            .unwrap_or(width)
+            .min(width);
+        let line: String = chars[start..start + cut].iter().collect();
+        lines.push(line.trim_end().to_string());
+        start += cut;
+        while start < chars.len() && chars[start] == ' ' {
+            start += 1;
+        }
     }
-    let tail: String = value.chars().skip(len - (width - 1)).collect();
-    format!("…{}", tail)
+    lines.push(chars[start..].iter().collect());
+    lines
 }
 
 /// A rect of `width` columns by `height` rows, centered in `area` and
@@ -180,10 +217,31 @@ mod tests {
     }
 
     #[test]
-    fn test_keep_end_cuts_from_the_left() {
-        assert_eq!(keep_end("abc", 5), "abc");
-        assert_eq!(keep_end("/a/b/retouche.csv", 10), "…ouche.csv");
-        assert_eq!(keep_end("/a/b/retouche.csv", 10).chars().count(), 10);
+    fn test_wrap_value_keeps_everything() {
+        assert_eq!(wrap_value("abc", 5), vec!["abc"]);
+        assert_eq!(
+            wrap_value("register (Railsback until a profile is loaded)", 20),
+            vec!["register (Railsback", "until a profile is", "loaded)"]
+        );
+        assert_eq!(
+            wrap_value("~/pianito-field/pianometer/retouche-5c.csv", 20),
+            vec!["~/pianito-field/", "pianometer/", "retouche-5c.csv"]
+        );
+        assert_eq!(wrap_value("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn test_long_value_is_wrapped_not_cut() {
+        let rows = vec![(
+            "Stretch",
+            "--stretch",
+            "register (Railsback until a profile is loaded)".to_string(),
+        )];
+        // Narrow terminal: the value column is only a few characters wide.
+        let rendered = render_to_string(&rows, 60, 24);
+        assert!(rendered.contains("register"), "{}", rendered);
+        assert!(rendered.contains("loaded)"), "{}", rendered);
+        assert!(rendered.contains("[Esc] Close"), "{}", rendered);
     }
 
     #[test]

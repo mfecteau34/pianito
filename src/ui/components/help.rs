@@ -58,20 +58,17 @@ impl HelpOverlay {
 const GLOBAL: &[(&str, &str)] = &[
     ("?", "Toggle this help"),
     ("any key", "Close this help"),
-    ("O", "Show settings (O / Esc close)"),
+    ("O", "Settings (O / Esc close)"),
 ];
 
 const MODE_SELECT: &[(&str, &str)] = &[
     ("↑/↓", "Navigate modes"),
-    ("Tab", "Same as ↓ (hidden, but pressable)"),
+    ("Tab", "Same as ↓"),
     ("Enter", "Start session"),
     ("Q / Esc", "Quit"),
 ];
 
-const CALIBRATION: &[(&str, &str)] = &[
-    ("S", "Skip calibration (use configured A4)"),
-    ("Q / Esc", "Quit"),
-];
+const CALIBRATION: &[(&str, &str)] = &[("S", "Skip (use configured A4)"), ("Q / Esc", "Quit")];
 
 const PROFILING: &[(&str, &str)] = &[
     ("Space", "Confirm note"),
@@ -106,8 +103,9 @@ const RIGHT_COLUMN: &[(&str, &[(&str, &str)])] = &[
 
 /// CLI flags aren't keybindings, but the issue calls out that they belong
 /// on the same reference surface as the mode-dependent keys.
-const CLI_FLAGS: &str = "CLI flags (see --help): --a4 <hz>, --beep, --quick, --resume. \
-    Subcommands: analyze, reference, history, reset.";
+const CLI_FLAGS: &str = "CLI flags (pianito --help): --a4 --stretch --profile --target-curve \
+    --max-deviation --beep --quick --resume. Subcommands: analyze, reference, history, \
+    reset. Values in use: O.";
 
 impl Widget for &HelpOverlay {
     fn render(self, area: Rect, buf: &mut Buffer) {
@@ -131,7 +129,7 @@ impl Widget for &HelpOverlay {
         }
 
         let [columns_area, footer_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(3)]).areas(inner);
         let [left_area, right_area] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(columns_area);
@@ -217,6 +215,45 @@ mod tests {
             rendered.contains("CLI flags"),
             "CLI-flag pointers must be documented"
         );
+    }
+
+    #[test]
+    fn test_every_binding_fits_its_column_without_wrapping() {
+        // 76-wide popup: 74 inner columns, two halves of 37, minus the
+        // "  key     " lead (10).
+        for (_, group) in LEFT_COLUMN.iter().chain(RIGHT_COLUMN) {
+            for (key, action) in *group {
+                assert!(
+                    10 + action.chars().count() <= 37,
+                    "{} {:?} would wrap",
+                    key,
+                    action
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_footer_lists_every_cli_flag() {
+        let rendered = {
+            let mut overlay = HelpOverlay::new();
+            overlay.handle_key(KeyCode::Char('?'));
+            render_to_string(&overlay, 80, 24)
+        };
+        let text = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+        for flag in [
+            "--a4",
+            "--stretch",
+            "--profile",
+            "--target-curve",
+            "--max-deviation",
+            "--beep",
+            "--quick",
+            "--resume",
+            "reset.",
+        ] {
+            assert!(text.contains(flag), "{} missing: {}", flag, text);
+        }
     }
 
     #[test]
