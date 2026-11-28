@@ -64,24 +64,30 @@ impl SettingsOverlay {
     }
 }
 
-/// One frame's view of the overlay: its rows, as `(label, value)`.
+/// One overlay row: label, where the setting comes from (its CLI flag, or
+/// e.g. "config file"), and its value.
+pub type SettingsRow = (&'static str, &'static str, String);
+
+/// One frame's view of the overlay.
 pub struct SettingsView<'a> {
-    rows: &'a [(&'static str, String)],
+    rows: &'a [SettingsRow],
 }
 
 impl<'a> SettingsView<'a> {
     /// View over `rows`, drawn in order.
-    pub fn new(rows: &'a [(&'static str, String)]) -> Self {
+    pub fn new(rows: &'a [SettingsRow]) -> Self {
         Self { rows }
     }
 }
 
 /// Width of the label column, including its trailing gap.
-const LABEL_WIDTH: usize = 18;
+const LABEL_WIDTH: usize = 15;
+/// Width of the source (CLI flag) column, including its trailing gap.
+const SOURCE_WIDTH: usize = 17;
 
 impl Widget for SettingsView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let height = (self.rows.len() as u16).saturating_add(5);
+        let height = (self.rows.len() as u16).saturating_add(6);
         let popup = centered_rect(area, 76, height);
         Clear.render(popup, buf);
 
@@ -101,19 +107,29 @@ impl Widget for SettingsView<'_> {
         let [rows_area, footer_area] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
 
+        let value_width = (rows_area.width as usize).saturating_sub(LABEL_WIDTH + SOURCE_WIDTH);
         let lines: Vec<Line> = self
             .rows
             .iter()
-            .map(|(label, value)| {
+            .map(|(label, source, value)| {
+                let value = keep_end(value, value_width);
                 Line::from(vec![
                     Span::styled(format!("{:<LABEL_WIDTH$}", label), Theme::accent()),
-                    Span::raw(value.clone()),
+                    Span::styled(format!("{:<SOURCE_WIDTH$}", source), Theme::muted()),
+                    Span::raw(value),
                 ])
             })
             .collect();
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(rows_area, buf);
+        let header = Line::from(vec![
+            Span::styled(format!("{:<LABEL_WIDTH$}", "Setting"), Theme::muted()),
+            Span::styled(
+                format!("{:<SOURCE_WIDTH$}", "Flag / source"),
+                Theme::muted(),
+            ),
+            Span::styled("Value", Theme::muted()),
+        ]);
+        let lines: Vec<Line> = std::iter::once(header).chain(lines).collect();
+        Paragraph::new(lines).render(rows_area, buf);
 
         Paragraph::new(Line::from(Span::styled(
             "Read-only: set with CLI flags or the config file.   [O] or [Esc] Close",
@@ -122,6 +138,17 @@ impl Widget for SettingsView<'_> {
         .wrap(Wrap { trim: false })
         .render(footer_area, buf);
     }
+}
+
+/// `value` cut to `width` characters, keeping its end (a path's file name
+/// matters more than its leading folders) behind a leading `…`.
+fn keep_end(value: &str, width: usize) -> String {
+    let len = value.chars().count();
+    if len <= width || width == 0 {
+        return value.to_string();
+    }
+    let tail: String = value.chars().skip(len - (width - 1)).collect();
+    format!("…{}", tail)
 }
 
 /// A rect of `width` columns by `height` rows, centered in `area` and
@@ -138,7 +165,7 @@ fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
 mod tests {
     use super::*;
 
-    fn render_to_string(rows: &[(&'static str, String)], width: u16, height: u16) -> String {
+    fn render_to_string(rows: &[SettingsRow], width: u16, height: u16) -> String {
         let area = Rect::new(0, 0, width, height);
         let mut buf = Buffer::empty(area);
         SettingsView::new(rows).render(area, &mut buf);
@@ -150,6 +177,13 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn test_keep_end_cuts_from_the_left() {
+        assert_eq!(keep_end("abc", 5), "abc");
+        assert_eq!(keep_end("/a/b/retouche.csv", 10), "…ouche.csv");
+        assert_eq!(keep_end("/a/b/retouche.csv", 10).chars().count(), 10);
     }
 
     #[test]
@@ -204,14 +238,15 @@ mod tests {
     #[test]
     fn test_view_renders_rows_and_footer() {
         let rows = vec![
-            ("A4 reference", "440.0 Hz".to_string()),
-            ("Stretch", "register".to_string()),
+            ("A4 reference", "--a4", "440.0 Hz".to_string()),
+            ("Stretch", "--stretch", "register".to_string()),
         ];
         let rendered = render_to_string(&rows, 80, 24);
         assert!(rendered.contains("Settings"));
         assert!(rendered.contains("A4 reference"));
         assert!(rendered.contains("440.0 Hz"));
         assert!(rendered.contains("register"));
+        assert!(rendered.contains("--stretch"));
         assert!(rendered.contains("[O] or [Esc] Close"));
     }
 }

@@ -1235,18 +1235,22 @@ impl App {
     }
 
     /// The settings overlay's rows, from the live app state.
-    fn settings_rows(&self) -> Vec<(&'static str, String)> {
-        fn file_name(path: &std::path::Path) -> String {
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned()
+    fn settings_rows(&self) -> Vec<settings::SettingsRow> {
+        // Home folder shown as `~` so paths fit the overlay.
+        fn short_path(path: &std::path::Path) -> String {
+            let full = path.display().to_string();
+            match std::env::var("HOME") {
+                Ok(home) if !home.is_empty() && full.starts_with(&home) => {
+                    format!("~{}", &full[home.len()..])
+                }
+                _ => full,
+            }
         }
         fn on_off(on: bool) -> String {
             if on { "on" } else { "off" }.to_string()
         }
 
-        let mut a4 = format!("{:.1} Hz (--a4)", self.configured_a4);
+        let mut a4 = format!("{:.1} Hz", self.configured_a4);
         let in_use = self.temperament.a4();
         if (in_use - self.configured_a4).abs() > 0.05 {
             a4.push_str(&format!(", {:.1} Hz in use (calibrated)", in_use));
@@ -1268,7 +1272,7 @@ impl App {
         };
 
         let target_curve = match (&self.target_curve_path, &self.custom_curve) {
-            (Some(path), Some(_)) => path.display().to_string(),
+            (Some(path), Some(_)) => short_path(path),
             _ => "none".to_string(),
         };
 
@@ -1282,7 +1286,7 @@ impl App {
                     .is_some_and(|cli| cli.id == profile.id);
                 match (&self.profile_path, from_file) {
                     (Some(path), true) => {
-                        format!("{} ({}/88 notes)", file_name(path), measured)
+                        format!("{} ({}/88 notes)", short_path(path), measured)
                     }
                     _ => format!("measured this session ({}/88 notes)", measured),
                 }
@@ -1301,24 +1305,29 @@ impl App {
         };
 
         let config_file = crate::config::Config::config_path()
-            .map(|p| p.display().to_string())
+            .map(|p| short_path(&p))
             .unwrap_or_else(|| "unknown".to_string());
 
         vec![
-            ("A4 reference", a4),
-            ("Tolerance", format!("±{:.1} c", self.tolerance)),
+            ("A4 reference", "--a4", a4),
+            (
+                "Tolerance",
+                "config file",
+                format!("±{:.1} c", self.tolerance),
+            ),
             (
                 "Max deviation",
-                format!("{:.0} c (--max-deviation)", self.max_deviation),
+                "--max-deviation",
+                format!("{:.0} c", self.max_deviation),
             ),
-            ("Stretch", stretch),
-            ("Target curve", target_curve),
-            ("Profile", profile),
-            ("Lock beep", on_off(self.beep_enabled)),
-            ("Default mode", default_mode.to_string()),
-            ("Resume", on_off(self.resume)),
-            ("Audio input", input),
-            ("Config file", config_file),
+            ("Stretch", "--stretch", stretch),
+            ("Target curve", "--target-curve", target_curve),
+            ("Profile", "--profile", profile),
+            ("Lock beep", "--beep", on_off(self.beep_enabled)),
+            ("Default mode", "--quick", default_mode.to_string()),
+            ("Resume", "--resume", on_off(self.resume)),
+            ("Audio input", "system default", input),
+            ("Config file", "", config_file),
         ]
     }
 }
@@ -2244,12 +2253,16 @@ mod tests {
         let rows = app.settings_rows();
         let value = |label: &str| {
             rows.iter()
-                .find(|(l, _)| *l == label)
-                .map(|(_, v)| v.clone())
+                .find(|(l, _, _)| *l == label)
+                .map(|(_, _, v)| v.clone())
                 .unwrap_or_else(|| panic!("missing row {}", label))
         };
         assert!(value("A4 reference").starts_with("442.0 Hz"));
-        assert!(value("Max deviation").starts_with("80 c"));
+        assert_eq!(value("Max deviation"), "80 c");
+        let source = |label: &str| rows.iter().find(|(l, _, _)| *l == label).unwrap().1;
+        assert_eq!(source("Stretch"), "--stretch");
+        assert_eq!(source("Target curve"), "--target-curve");
+        assert_eq!(source("Profile"), "--profile");
         assert!(value("Target curve").ends_with("retouche-5c.csv"));
         assert!(value("Stretch").contains("ignored"));
         assert_eq!(value("Profile"), "none");
