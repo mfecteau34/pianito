@@ -53,6 +53,17 @@ pub enum StretchMode {
 // CLI/config surface are untouched.
 
 impl StretchMode {
+    /// Whether this mode's curve is fitted from a profile (`profile`,
+    /// `register`, `wide`). Tuning in these modes needs that profile; the
+    /// Railsback fallback of [`Self::resolve`] is only for display while
+    /// profiling.
+    pub fn needs_profile(self) -> bool {
+        matches!(
+            self,
+            StretchMode::Profile | StretchMode::Register | StretchMode::Wide
+        )
+    }
+
     /// Resolve this mode into a concrete curve (or `None` for no stretch).
     /// `profile` is the currently loaded piano profile, if any; `Profile`
     /// mode without one falls back to the Railsback default rather than

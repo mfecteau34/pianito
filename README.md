@@ -138,8 +138,14 @@ Flags:
   wider rule, taken from a technician's tuning of that upright: 8:4 octaves
   from the bass up to about C4, then 2:1 through the treble. It puts the
   bass and tenor lower than `register` (about 8 cents at A0-B1) and the top
-  octave a little higher. All three fall back to Railsback until a profile
-  is loaded (after profiling, or with `--profile`).
+  octave a little higher. All three need a profile (made by profiling, or
+  loaded with `--profile`) before any tuning starts: without one, Quick Tune
+  and Concert Pitch refuse to start and say why, so a tuning never quietly
+  falls back to Railsback. Profile Piano still works, and tunes to the curve
+  fitted from the profile it has just made (or refuses, if that profile has
+  too few notes to fit). The profiling needle shows Railsback meanwhile, as
+  the curve can't exist until the profile does. `--resume` stops before the
+  interface if the session's curve can't be rebuilt.
 - `--profile <FILE>` loads a saved profile (from the profiles folder) at
   start, so `--stretch profile`, `register` or `wide` can use it in Concert
   Pitch without profiling again. pianito only reads the file. It stops

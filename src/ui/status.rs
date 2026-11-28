@@ -32,6 +32,9 @@ pub enum StatusId {
     TargetCurve,
     /// Where a profile-based stretch curve comes from.
     ProfileStretch,
+    /// A tuning was refused: the stretch mode needs a profile curve that
+    /// isn't available.
+    StretchUnavailable,
 }
 
 /// Display severity, driving status-line styling.

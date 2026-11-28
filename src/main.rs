@@ -261,7 +261,11 @@ fn run_interactive(config: pianito::config::EffectiveConfig) -> anyhow::Result<(
                     session.created_at.format("%Y-%m-%d %H:%M")
                 );
                 std::thread::sleep(Duration::from_millis(500));
-                App::with_session(session, &config)
+                let app = App::with_session(session, &config);
+                if let Some(reason) = app.stretch_error() {
+                    anyhow::bail!("cannot resume this session: {}", reason);
+                }
+                app
             }
             None => {
                 println!("No incomplete session found. Starting new session.");

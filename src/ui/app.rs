@@ -95,6 +95,11 @@ pub struct App {
     /// `--target-curve`: when set, `recompute_stretch` uses it in place of
     /// whatever `stretch_mode` resolves to, profile or not.
     custom_curve: Option<StretchCurve>,
+    /// Why the stretch mode can't give its curve (it needs a profile and
+    /// none is loaded, or the loaded one can't be fitted). While set, no
+    /// tuning starts: `stretch` then only holds Railsback for the
+    /// profiling needle, and tuning to it would silently swap modes.
+    stretch_error: Option<String>,
     /// `--profile`: the saved profile loaded at start. `profile` starts as
     /// this, and a new session from the menu goes back to it.
     cli_profile: Option<PianoProfile>,
@@ -166,6 +171,7 @@ impl App {
             stretch_mode: StretchMode::default(),
             stretch: Some(StretchCurve::railsback_default()),
             custom_curve: None,
+            stretch_error: None,
             cli_profile: None,
             status: StatusQueue::new(),
             watchdog: SilenceWatchdog::new(SilenceWatchdog::DEFAULT_TIMEOUT, Instant::now()),
@@ -261,6 +267,12 @@ impl App {
             }
         }
 
+        // Without its curve the session would go on in Railsback; leave it
+        // on the menu instead (`main` reports `stretch_error` and stops).
+        if app.stretch_error.is_some() {
+            return app;
+        }
+
         app.flow = Some(TuningFlow::resume(
             session,
             tuning_order,
@@ -321,7 +333,7 @@ impl App {
             ),
             _ => (
                 format!(
-                    "--stretch {}: Railsback until a profile (profile now, or --profile)",
+                    "--stretch {} needs a profile: pick Profile Piano, or use --profile",
                     mode
                 ),
                 Severity::Warning,
@@ -349,11 +361,72 @@ impl App {
     /// `with_session` resuming a profile-linked session) - moments
     /// `with_config`'s initial resolve couldn't have accounted for.
     fn recompute_stretch(&mut self) {
+        self.stretch_error = None;
         if let Some(curve) = &self.custom_curve {
             self.stretch = Some(curve.clone());
             return;
         }
         self.stretch = self.stretch_mode.resolve(self.profile.as_ref());
+        if self.stretch_mode.needs_profile() {
+            let name = self.stretch_mode_name();
+            self.stretch_error = match &self.profile {
+                None => Some(format!(
+                    "--stretch {} needs a profile: pick Profile Piano, or use --profile",
+                    name
+                )),
+                Some(profile) => {
+                    let fit = match self.stretch_mode {
+                        StretchMode::Profile => StretchCurve::from_profile(profile),
+                        StretchMode::Register => StretchCurve::from_profile_register(profile),
+                        _ => StretchCurve::from_profile_wide(profile),
+                    };
+                    match fit {
+                        Ok(curve) => {
+                            self.stretch = Some(curve);
+                            None
+                        }
+                        Err(e) => Some(format!(
+                            "Can't fit --stretch {} from this profile ({}). Profile again",
+                            name, e
+                        )),
+                    }
+                }
+            };
+        }
+    }
+
+    /// The stretch mode as typed on the command line (`register`, ...).
+    fn stretch_mode_name(&self) -> String {
+        self.stretch_mode
+            .to_possible_value()
+            .map(|v| v.get_name().to_string())
+            .unwrap_or_else(|| format!("{:?}", self.stretch_mode))
+    }
+
+    /// Why no tuning can start with the current stretch mode, if so (see
+    /// `stretch_error`). `main` checks it before resuming a session.
+    pub fn stretch_error(&self) -> Option<&str> {
+        self.stretch_error.as_deref()
+    }
+
+    /// Refuse to start a tuning when the stretch curve isn't available:
+    /// back to the menu with the reason on the status line. Returns `true`
+    /// when refused.
+    fn refuse_tuning_without_curve(&mut self) -> bool {
+        let Some(reason) = self.stretch_error.clone() else {
+            return false;
+        };
+        self.flow = None;
+        self.tuning = None;
+        self.state = AppState::ModeSelect;
+        self.status.upsert(
+            StatusId::StretchUnavailable,
+            reason,
+            Severity::Warning,
+            Some(Duration::from_secs(20)),
+            Instant::now(),
+        );
+        true
     }
 
     /// Error from the most recent save (session or profile), if any. Also
@@ -682,6 +755,12 @@ impl App {
     fn start_session(&mut self) {
         let mode: TuningMode = self.mode_select.selected().into();
 
+        // Profiling makes the profile the curve needs; the other modes
+        // would tune right away, so check first (before calibrating).
+        if mode != TuningMode::Profile && self.refuse_tuning_without_curve() {
+            return;
+        }
+
         match mode {
             TuningMode::Quick => {
                 self.state = AppState::Calibration;
@@ -877,6 +956,10 @@ impl App {
     /// widget: this state can be reached after profiling, where the widget
     /// no longer reflects the mode actually in progress.
     fn start_tuning(&mut self, mode: TuningMode, tuning_order: TuningOrder) {
+        if self.refuse_tuning_without_curve() {
+            return;
+        }
+        self.status.clear(StatusId::StretchUnavailable);
         let mut flow = TuningFlow::new(mode, tuning_order, self.temperament, self.stretch.clone());
         // Profile mode: link the session to the profile that ordered it, so
         // resuming can't reattach a different piano's profile (see
@@ -1300,19 +1383,14 @@ impl App {
             a4.push_str(&format!(", {:.1} Hz in use (calibrated)", in_use));
         }
 
-        let mode_name = self
-            .stretch_mode
-            .to_possible_value()
-            .map(|v| v.get_name().to_string())
-            .unwrap_or_else(|| format!("{:?}", self.stretch_mode));
-        let stretch = match (&self.custom_curve, self.stretch_mode) {
+        let mode_name = self.stretch_mode_name();
+        let stretch = match (&self.custom_curve, &self.stretch_error) {
             (Some(_), _) => format!("{} (ignored: target curve file)", mode_name),
-            (None, StretchMode::Profile | StretchMode::Register | StretchMode::Wide)
-                if self.profile.is_none() =>
-            {
-                format!("{} (Railsback until a profile is loaded)", mode_name)
+            (None, Some(_)) if self.profile.is_none() => {
+                format!("{} (no profile yet: profile before tuning)", mode_name)
             }
-            _ => mode_name,
+            (None, Some(_)) => format!("{} (this profile can't be fitted)", mode_name),
+            (None, None) => mode_name,
         };
 
         let target_curve = match (&self.target_curve_path, &self.custom_curve) {
@@ -1873,21 +1951,92 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_register_without_profile_warns_and_uses_railsback() {
+    fn register_app_without_profile() -> App {
         let config = EffectiveConfig {
             stretch: StretchMode::Register,
             ..test_config(440.0)
         };
-        let app = App::with_config(&config);
-        assert_eq!(
-            app.stretch.as_ref().unwrap().offset_cents(21),
-            StretchCurve::railsback_default().offset_cents(21)
-        );
+        App::with_config(&config)
+    }
+
+    #[test]
+    fn test_register_without_profile_warns_and_blocks_tuning() {
+        let app = register_app_without_profile();
         assert!(app
             .status
             .text_for(StatusId::ProfileStretch)
-            .is_some_and(|t| t.contains("Railsback")));
+            .is_some_and(|t| t.contains("needs a profile")));
+        assert!(app.stretch_error().is_some());
+    }
+
+    #[test]
+    fn test_register_without_profile_refuses_concert_and_quick() {
+        for mode in [SelectedMode::ConcertPitch, SelectedMode::QuickTune] {
+            let mut app = register_app_without_profile();
+            app.mode_select.select(mode);
+            app.handle_key(KeyCode::Enter);
+            assert_eq!(app.state, AppState::ModeSelect, "{:?} must not start", mode);
+            assert!(app.flow.is_none());
+            assert!(app
+                .status
+                .text_for(StatusId::StretchUnavailable)
+                .is_some_and(|t| t.contains("needs a profile")));
+        }
+    }
+
+    #[test]
+    fn test_register_without_profile_still_allows_profiling() {
+        let mut app = register_app_without_profile();
+        app.mode_select.select(SelectedMode::Profile);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state, AppState::Profiling);
+    }
+
+    #[test]
+    fn test_unfittable_profile_refuses_tuning_after_profiling() {
+        // A profile with three notes can't be fitted: tuning must not start
+        // on the Railsback fallback.
+        let mut app = register_app_without_profile();
+        let mut thin = PianoProfile::new();
+        for (i, note) in stiff_profile().notes.into_iter().enumerate() {
+            if i % 30 == 0 {
+                thin.notes[i] = note;
+            }
+        }
+        app.profile = Some(thin);
+        app.recompute_stretch();
+        assert!(app.stretch_error().is_some_and(|e| e.contains("Can't fit")));
+        app.start_tuning(TuningMode::Profile, TuningOrder::new());
+        assert_eq!(app.state, AppState::ModeSelect);
+        assert!(app.flow.is_none());
+    }
+
+    #[test]
+    fn test_fitted_profile_clears_the_block() {
+        let mut app = register_app_without_profile();
+        app.profile = Some(stiff_profile());
+        app.recompute_stretch();
+        assert!(app.stretch_error().is_none());
+        app.start_tuning(TuningMode::Concert, TuningOrder::new());
+        assert_eq!(app.state, AppState::Tuning);
+        let expected = StretchCurve::from_profile_register(&stiff_profile()).unwrap();
+        assert_eq!(
+            app.stretch.as_ref().unwrap().offset_cents(21),
+            expected.offset_cents(21)
+        );
+    }
+
+    #[test]
+    fn test_railsback_and_target_curve_never_block() {
+        let mut app = App::new();
+        app.set_stretch_mode(StretchMode::Railsback);
+        assert!(app.stretch_error().is_none());
+        let config = EffectiveConfig {
+            stretch: StretchMode::Register,
+            target_curve: Some(StretchCurve::railsback_default()),
+            ..test_config(440.0)
+        };
+        assert!(App::with_config(&config).stretch_error().is_none());
     }
 
     #[test]
