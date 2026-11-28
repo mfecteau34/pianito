@@ -125,10 +125,21 @@ Flags:
 - `--beep` plays a short beep the moment a string first enters the in-tune
   zone (once per strike; silence re-arms it). It needs an audio output
   device. Without one, tuning continues and the status line shows a warning.
-- `--stretch <off|railsback|profile>` picks how tuning targets are stretched:
-  pure equal temperament, the built-in Railsback curve (the default), or the
-  per-piano curve measured in Profile mode. `profile` falls back to Railsback
-  until a profile is loaded.
+- `--stretch <off|railsback|profile|register>` picks how tuning targets are
+  stretched: pure equal temperament, the built-in Railsback curve (the
+  default), or a per-piano curve fitted from a profile. `profile` sets each
+  octave from its 2:1, 4:2 and 6:3 partials with the same weights everywhere.
+  `register` widens octaves by register instead, the way tuners do: 8:4
+  partials in the low bass, 4:2 through the middle, 2:1 in the treble. Its
+  weights were fitted so that, on one upright, it follows a commercial
+  tuner's computed curve to about 1 cent (4 cents at worst, A0); it has not
+  been checked on other pianos yet. Both fall back to Railsback until a
+  profile is loaded (after profiling, or with `--profile`).
+- `--profile <FILE>` loads a saved profile (from the profiles folder) at
+  start, so `--stretch profile` or `--stretch register` can use it in Concert
+  Pitch without profiling again. pianito only reads the file. It stops
+  before the interface if the file can't be read or fitted, or if the
+  stretch mode doesn't use a profile.
 - `--max-deviation <CENTS>` (default 200, range 10-400) ignores readings
   further than this from the current note's target, in Tuning and Profile.
   200 is how far guided detection searches anyway, so the default changes
@@ -213,7 +224,8 @@ beep = false
 # (CLI --quick preselects quick)
 default_mode = "concert"
 
-# How stretch is applied to tuning targets: "off", "railsback", or "profile"
+# How stretch is applied to tuning targets: "off", "railsback", "profile",
+# or "register"
 # (CLI --stretch overrides)
 stretch = "railsback"
 ```

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::tuning::profile::PianoProfile;
 use crate::tuning::stretch::{StretchCurve, StretchMode};
 
 /// CLI Piano Tuner with guided coaching.
@@ -55,6 +56,12 @@ pub struct Args {
     /// left out are interpolated). See the README for the format.
     #[arg(long, value_name = "FILE")]
     pub target_curve: Option<PathBuf>,
+
+    /// Load a saved profile (a JSON file from the profiles folder) so
+    /// `--stretch profile` or `--stretch register` can use it without
+    /// profiling again.
+    #[arg(long, value_name = "FILE")]
+    pub profile: Option<PathBuf>,
 }
 
 /// Default for `--max-deviation`: the guided search's default reach
@@ -217,6 +224,8 @@ impl Config {
             max_deviation: args.max_deviation,
             target_curve_path: args.target_curve.clone(),
             target_curve: None,
+            profile_path: args.profile.clone(),
+            profile: None,
         }
     }
 }
@@ -246,6 +255,12 @@ pub struct EffectiveConfig {
     /// The loaded `--target-curve`. When set, it replaces the curve the
     /// stretch mode would give.
     pub target_curve: Option<StretchCurve>,
+    /// `--profile` file, if given (CLI only). `main` loads it into
+    /// [`Self::profile`] before the TUI starts.
+    pub profile_path: Option<PathBuf>,
+    /// The loaded `--profile`: what `--stretch profile` / `register` fit
+    /// their curve from until a new profiling run replaces it.
+    pub profile: Option<PianoProfile>,
 }
 
 #[cfg(test)]
@@ -282,6 +297,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
 
@@ -304,6 +320,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
         assert_eq!(effective.a4, 442.0);
@@ -321,6 +338,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.beep);
@@ -338,6 +356,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.quick_mode);
@@ -358,6 +377,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.quick_mode);
@@ -375,6 +395,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.resume);
@@ -395,6 +416,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         };
         let effective = config.merge_with_args(&args);
         assert!(effective.beep); // Config beep is true
@@ -506,6 +528,7 @@ mod tests {
             stretch: None,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             target_curve: None,
+            profile: None,
         }
     }
 
@@ -658,5 +681,21 @@ mod max_deviation_tests {
                 "{bad} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn profile_flag_is_parsed_and_carried_into_the_config() {
+        let args = Args::try_parse_from([
+            "pianito",
+            "--stretch",
+            "register",
+            "--profile",
+            "saved.json",
+        ])
+        .unwrap();
+        assert_eq!(args.stretch, Some(StretchMode::Register));
+        let effective = Config::default().merge_with_args(&args);
+        assert_eq!(effective.profile_path, Some(PathBuf::from("saved.json")));
+        assert!(effective.profile.is_none(), "main loads the file");
     }
 }

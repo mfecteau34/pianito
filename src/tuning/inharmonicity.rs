@@ -350,6 +350,257 @@ fn stretch_offsets_from_b(b: &[f32; NOTE_COUNT]) -> [f32; NOTE_COUNT] {
     offsets
 }
 
+/// Highest key whose measured `B` the register model trusts (C7, index 75).
+/// Above it a profile's partials are too few and too weak to fit `B`
+/// (often two partials, the second above 4 kHz), so the model extrapolates
+/// the treble trend instead.
+const REGISTER_TOP_INDEX: usize = 75;
+/// Fewest notes with a usable `B` the register model needs.
+const REGISTER_MIN_NOTES: usize = 12;
+/// Fewest of those on each side of the bass-bridge break.
+const REGISTER_MIN_PER_SIDE: usize = 4;
+/// Break positions searched for the two-line `ln B` fit, as key indices
+/// (C2..B3: MIDI 36..59), where the wound bass strings end on most pianos.
+const REGISTER_BREAK_RANGE: std::ops::RangeInclusive<usize> = 15..=38;
+/// Weight cap per note (its partial count, capped here), so one note with
+/// many partials can't dominate the `B` trend.
+const REGISTER_MAX_NOTE_WEIGHT: f64 = 6.0;
+/// Octave pairs `(j, a, b)` for the register-weighted octave: pair `j` is
+/// partial `2j` of the lower note against partial `j` of the upper; its
+/// weight is the softmax of `a + b * t` over the four pairs, `t` being the
+/// lower note's distance from A4 in octaves (2:1 is the reference, logit 0).
+///
+/// Fitted (28 Nov 2026, field test) so the resulting curve follows a
+/// commercial tuner's computed curve for one upright piano from that
+/// piano's measured `B` alone: RMS 1.2 c, worst 4.3 c (A0), and 1.3 c with a
+/// second profile of the same piano. The weights come out smooth and as
+/// tuners describe it: 8:4 octaves in the low bass, 4:2 through the middle,
+/// 2:1 in the treble. One piano only: the fit says nothing yet about others.
+const REGISTER_PAIRS: [(f64, f64, f64); 4] = [
+    (1.0, 0.0, 0.0),
+    (2.0, 1.654_724_482_720_594, -1.989_499_434_172_334),
+    (3.0, -3.871_282_420_114_681, 0.862_501_438_885_910),
+    (4.0, -0.740_139_789_027_818, -3.0),
+];
+
+/// Two straight lines in `ln B` meeting at a break: `B` falls gently down
+/// into the bass strings and climbs steeply up the treble. Fitted robustly
+/// (Tukey-weighted), with the break placed where the fit is best.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HingeB {
+    /// Key index of the break.
+    pub break_index: usize,
+    /// `ln B` at the break.
+    pub ln_b_at_break: f64,
+    /// `ln B` per semitone below the break.
+    pub slope_below: f64,
+    /// `ln B` per semitone above the break.
+    pub slope_above: f64,
+}
+
+impl HingeB {
+    /// `B` at a key index; any index, including past C8.
+    pub fn b_at(&self, index: f64) -> f64 {
+        let d = index - self.break_index as f64;
+        (self.ln_b_at_break + self.slope_below * d.min(0.0) + self.slope_above * d.max(0.0)).exp()
+    }
+}
+
+/// Fit [`HingeB`] to per-note `(key index, B, partial count)` measurements.
+/// `None` when the points can't pin both lines.
+pub fn fit_hinge_b(measured: &[(usize, f64, usize)]) -> Option<HingeB> {
+    let pts: Vec<(f64, f64, f64)> = measured
+        .iter()
+        .filter(|&&(_, b, _)| b.is_finite() && b > 0.0)
+        .map(|&(i, b, n)| (i as f64, b.ln(), (n as f64).min(REGISTER_MAX_NOTE_WEIGHT)))
+        .collect();
+    let mut best: Option<(f64, HingeB)> = None;
+    for brk in REGISTER_BREAK_RANGE {
+        let below = pts.iter().filter(|p| p.0 < brk as f64).count();
+        let above = pts.iter().filter(|p| p.0 > brk as f64).count();
+        if below < REGISTER_MIN_PER_SIDE || above < REGISTER_MIN_PER_SIDE {
+            continue;
+        }
+        let row = |x: f64| {
+            let d = x - brk as f64;
+            [1.0, d.min(0.0), d.max(0.0)]
+        };
+        let mut w: Vec<f64> = pts.iter().map(|p| p.2).collect();
+        let mut coef = [0.0; 3];
+        let mut resid = vec![0.0; pts.len()];
+        let mut ok = true;
+        for _ in 0..5 {
+            let Some(c) = weighted_lstsq3(&pts, &w, row) else {
+                ok = false;
+                break;
+            };
+            coef = c;
+            for (r, p) in resid.iter_mut().zip(&pts) {
+                let x = row(p.0);
+                *r = p.1 - (c[0] * x[0] + c[1] * x[1] + c[2] * x[2]);
+            }
+            let scale = median_abs(&resid) * 1.4826 + 1e-6;
+            for ((wi, r), p) in w.iter_mut().zip(&resid).zip(&pts) {
+                let u = (1.0 - (r / (4.0 * scale)).powi(2)).clamp(0.0, 1.0);
+                *wi = p.2 * u * u;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let cost: f64 = w.iter().zip(&resid).map(|(wi, r)| wi * r * r).sum();
+        let hinge = HingeB {
+            break_index: brk,
+            ln_b_at_break: coef[0],
+            slope_below: coef[1],
+            slope_above: coef[2],
+        };
+        if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+            best = Some((cost, hinge));
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
+/// Weighted least squares for three coefficients, by the normal equations.
+fn weighted_lstsq3(
+    pts: &[(f64, f64, f64)],
+    w: &[f64],
+    row: impl Fn(f64) -> [f64; 3],
+) -> Option<[f64; 3]> {
+    let mut a = [[0.0f64; 3]; 3];
+    let mut v = [0.0f64; 3];
+    for (p, &wi) in pts.iter().zip(w) {
+        let x = row(p.0);
+        for r in 0..3 {
+            v[r] += wi * x[r] * p.1;
+            for c in 0..3 {
+                a[r][c] += wi * x[r] * x[c];
+            }
+        }
+    }
+    solve3(a, v)
+}
+
+/// Solve a 3x3 linear system by Gaussian elimination with partial pivoting.
+fn solve3(mut a: [[f64; 3]; 3], mut v: [f64; 3]) -> Option<[f64; 3]> {
+    for col in 0..3 {
+        let pivot = (col..3).max_by(|&i, &j| {
+            a[i][col]
+                .abs()
+                .partial_cmp(&a[j][col].abs())
+                .unwrap_or(Ordering::Equal)
+        })?;
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        v.swap(col, pivot);
+        for r in (col + 1)..3 {
+            let f = a[r][col] / a[col][col];
+            for c in col..3 {
+                a[r][c] -= f * a[col][c];
+            }
+            v[r] -= f * v[col];
+        }
+    }
+    let mut x = [0.0; 3];
+    for r in (0..3).rev() {
+        let s: f64 = ((r + 1)..3).map(|c| a[r][c] * x[c]).sum();
+        x[r] = (v[r] - s) / a[r][r];
+    }
+    Some(x)
+}
+
+fn median_abs(values: &[f64]) -> f64 {
+    let mut v: Vec<f64> = values.iter().map(|x| x.abs()).collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+    let m = v.len() / 2;
+    if v.len() % 2 == 0 {
+        0.5 * (v[m - 1] + v[m])
+    } else {
+        v[m]
+    }
+}
+
+/// Octave pair weights for the octave whose lower note is at `index`.
+fn register_pair_weights(index: usize) -> [f64; 4] {
+    let t = (index as f64 - A4_INDEX as f64) / 12.0;
+    let logits = REGISTER_PAIRS.map(|(_, a, b)| a + b * t);
+    let top = logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let e = logits.map(|z| (z - top).exp());
+    let sum: f64 = e.iter().sum();
+    e.map(|x| x / sum)
+}
+
+/// Widening (cents past a pure 2:1) of the octave from `index` to
+/// `index + 12`, with register-dependent pair weights.
+fn register_octave_widening_cents(hinge: &HingeB, index: usize) -> f64 {
+    let bl = hinge.b_at(index as f64);
+    let bu = hinge.b_at(index as f64 + 12.0);
+    let weights = register_pair_weights(index);
+    let (mut num, mut den) = (0.0, 0.0);
+    for ((j, _, _), w) in REGISTER_PAIRS.iter().zip(weights) {
+        let lower = 2.0 * j * (1.0 + bl * (2.0 * j) * (2.0 * j)).sqrt();
+        let upper = j * (1.0 + bu * j * j).sqrt();
+        num += w * lower / upper;
+        den += w;
+    }
+    1200.0 * (num / den / 2.0).log2()
+}
+
+/// 88 stretch offsets from a [`HingeB`], with register-weighted octaves,
+/// anchored at A4 and integrated outward like [`stretch_offsets_from_b`].
+pub fn register_offsets_from_hinge(hinge: &HingeB) -> [f32; NOTE_COUNT] {
+    let rate = |i: usize| register_octave_widening_cents(hinge, i) / 12.0;
+    let mut offsets = [0.0f64; NOTE_COUNT];
+    for i in (A4_INDEX + 1)..NOTE_COUNT {
+        offsets[i] = offsets[i - 1] + rate(i - 1);
+    }
+    for i in (0..A4_INDEX).rev() {
+        offsets[i] = offsets[i + 1] - rate(i);
+    }
+    offsets.map(|o| o as f32)
+}
+
+/// Register-weighted stretch for a profile (`--stretch register`): fit `B`
+/// per note up to C7, model `ln B` as two lines with a break, and set each
+/// octave's width from coincident partials weighted by register (8:4 in the
+/// low bass, 4:2 in the middle, 2:1 in the treble; see [`REGISTER_PAIRS`]).
+///
+/// Errors when the profile has too few usable notes, or too few on either
+/// side of the break; the caller falls back to Railsback.
+pub fn register_stretch_from_profile(profile: &PianoProfile) -> Result<[f32; NOTE_COUNT]> {
+    let mut measured = Vec::new();
+    for (idx, slot) in profile
+        .notes
+        .iter()
+        .enumerate()
+        .take(REGISTER_TOP_INDEX + 1)
+    {
+        let Some(note) = slot.as_ref() else { continue };
+        if let Some(fit) = fit_note_inharmonicity(&note.partials) {
+            if fit.b.is_finite() && fit.b > 0.0 {
+                measured.push((idx, f64::from(fit.b), note.partials.len()));
+            }
+        }
+    }
+    if measured.len() < REGISTER_MIN_NOTES {
+        return Err(anyhow!(
+            "profile has too few notes with usable partials up to C7 ({} < {}) for the register-weighted stretch",
+            measured.len(),
+            REGISTER_MIN_NOTES
+        ));
+    }
+    let hinge = fit_hinge_b(&measured).ok_or_else(|| {
+        anyhow!("profile does not cover both the bass and the treble well enough to model inharmonicity")
+    })?;
+    Ok(register_offsets_from_hinge(&hinge))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,5 +933,125 @@ mod tests {
             profile.record_note_with_partials(midi, f0, 0.0, partials);
         }
         assert!(stretch_from_profile(&profile).is_err());
+    }
+
+    // --- register-weighted stretch (`--stretch register`) ---
+
+    /// Reference values from the field-test analysis script that fitted
+    /// REGISTER_PAIRS, for a synthetic two-line B with its break at A3.
+    #[test]
+    fn register_offsets_match_the_fitting_script() {
+        let hinge = HingeB {
+            break_index: 36,
+            ln_b_at_break: 3.5e-4f64.ln(),
+            slope_below: -0.01,
+            slope_above: 0.105,
+        };
+        let offsets = register_offsets_from_hinge(&hinge);
+        for (midi, expected) in [
+            (21, -35.3637),
+            (33, -18.7932),
+            (45, -6.991),
+            (57, -1.3959),
+            (69, 0.0),
+            (81, 3.108),
+            (93, 9.4665),
+            (108, 35.4207),
+        ] {
+            let got = offsets[midi - 21];
+            assert!(
+                (got - expected).abs() < 0.02,
+                "MIDI {midi}: {got} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn hinge_fit_recovers_two_lines_and_ignores_outliers() {
+        let truth = HingeB {
+            break_index: 30,
+            ln_b_at_break: 3.0e-4f64.ln(),
+            slope_below: -0.02,
+            slope_above: 0.09,
+        };
+        let mut measured: Vec<(usize, f64, usize)> = (0..=75)
+            .step_by(2)
+            .map(|i| (i, truth.b_at(i as f64), 6))
+            .collect();
+        // Two wild fits, as a bad strike would give.
+        measured.push((41, truth.b_at(41.0) * 20.0, 6));
+        measured.push((61, truth.b_at(61.0) / 30.0, 6));
+
+        let fit = fit_hinge_b(&measured).expect("fit");
+        assert_eq!(fit.break_index, 30);
+        assert!(
+            (fit.slope_below - truth.slope_below).abs() < 1e-3,
+            "{fit:?}"
+        );
+        assert!(
+            (fit.slope_above - truth.slope_above).abs() < 1e-3,
+            "{fit:?}"
+        );
+        assert!((fit.b_at(87.0) / truth.b_at(87.0) - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn register_pairs_go_from_wide_bass_octaves_to_plain_treble_ones() {
+        let bass = register_pair_weights(0);
+        let middle = register_pair_weights(A4_INDEX);
+        let treble = register_pair_weights(75);
+        assert!(bass[3] > 0.8, "A0 leans on 8:4: {bass:?}");
+        assert!(middle[1] > 0.7, "A4 leans on 4:2: {middle:?}");
+        assert!(treble[0] > 0.8, "C7 leans on 2:1: {treble:?}");
+    }
+
+    #[test]
+    fn register_stretch_is_deeper_in_the_bass_than_profile_stretch() {
+        // The same synthetic piano through both modes: the register mode
+        // widens bass octaves on higher partials, so its A0 sits lower.
+        let hinge = HingeB {
+            break_index: 36,
+            ln_b_at_break: 3.5e-4f64.ln(),
+            slope_below: -0.01,
+            slope_above: 0.088,
+        };
+        let mut profile = PianoProfile::new();
+        for idx in 0..NOTE_COUNT {
+            let b = hinge.b_at(idx as f64) as f32;
+            let f0 = 27.5 * 2f32.powf(idx as f32 / 12.0);
+            let spec: Vec<(u16, f32)> = (1..=6).map(|n| (n, 1.0 / n as f32)).collect();
+            profile.record_note_with_partials(
+                (idx + 21) as u8,
+                f0,
+                0.0,
+                inharmonic_partials(f0, b, &spec),
+            );
+        }
+        let register = register_stretch_from_profile(&profile).expect("register");
+        let plain = stretch_from_profile(&profile).expect("profile");
+        assert!(
+            register[0] < plain[0] - 10.0,
+            "A0: register {} vs profile {}",
+            register[0],
+            plain[0]
+        );
+        assert_eq!(register[A4_INDEX], 0.0);
+    }
+
+    #[test]
+    fn register_stretch_needs_bass_and_treble_notes() {
+        let mut profile = PianoProfile::new();
+        // Only the middle of the keyboard: nothing pins the bass line.
+        for idx in 40..60 {
+            let f0 = 27.5 * 2f32.powf(idx as f32 / 12.0);
+            let spec: Vec<(u16, f32)> = (1..=6).map(|n| (n, 1.0 / n as f32)).collect();
+            profile.record_note_with_partials(
+                (idx + 21) as u8,
+                f0,
+                0.0,
+                inharmonic_partials(f0, 8e-4, &spec),
+            );
+        }
+        assert!(register_stretch_from_profile(&profile).is_err());
     }
 }

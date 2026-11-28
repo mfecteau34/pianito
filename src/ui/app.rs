@@ -94,6 +94,9 @@ pub struct App {
     /// `--target-curve`: when set, `recompute_stretch` uses it in place of
     /// whatever `stretch_mode` resolves to, profile or not.
     custom_curve: Option<StretchCurve>,
+    /// `--profile`: the saved profile loaded at start. `profile` starts as
+    /// this, and a new session from the menu goes back to it.
+    cli_profile: Option<PianoProfile>,
     /// Multi-message status line (issue #34): audio warnings, save
     /// failures, resume notes, and the silence-watchdog hint each keep
     /// their own slot instead of one overwriting another.
@@ -152,6 +155,7 @@ impl App {
             stretch_mode: StretchMode::default(),
             stretch: Some(StretchCurve::railsback_default()),
             custom_curve: None,
+            cli_profile: None,
             status: StatusQueue::new(),
             watchdog: SilenceWatchdog::new(SilenceWatchdog::DEFAULT_TIMEOUT, Instant::now()),
             help: HelpOverlay::new(),
@@ -177,7 +181,12 @@ impl App {
         };
         app.mode_select.select(app.default_mode);
         app.custom_curve = config.target_curve.clone();
+        app.cli_profile = config.profile.clone();
+        app.profile = config.profile.clone();
         app.set_stretch_mode(config.stretch);
+        if app.custom_curve.is_none() {
+            app.announce_profile_stretch(config);
+        }
         if let (Some(_), Some(path)) = (&app.custom_curve, &config.target_curve_path) {
             let name = path
                 .file_name()
@@ -264,6 +273,42 @@ impl App {
             Some(profile_id) => profiles.iter().find(|p| &p.id == profile_id),
             None => profiles.iter().find(|p| p.created_at <= session.created_at),
         }
+    }
+
+    /// Say on the status line where a profile-based stretch comes from, or
+    /// that it has no profile yet and uses Railsback meanwhile.
+    fn announce_profile_stretch(&mut self, config: &EffectiveConfig) {
+        let mode = match self.stretch_mode {
+            StretchMode::Profile => "profile",
+            StretchMode::Register => "register",
+            StretchMode::Off | StretchMode::Railsback => return,
+        };
+        let (text, severity) = match &config.profile_path {
+            Some(path) if self.profile.is_some() => (
+                format!(
+                    "Stretch {} from {}",
+                    mode,
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                ),
+                Severity::Info,
+            ),
+            _ => (
+                format!(
+                    "Stretch {}: no profile loaded - Railsback until you profile (or use --profile)",
+                    mode
+                ),
+                Severity::Warning,
+            ),
+        };
+        self.status.upsert(
+            StatusId::ProfileStretch,
+            text,
+            severity,
+            Some(Duration::from_secs(8)),
+            Instant::now(),
+        );
     }
 
     /// Set the stretch mode and re-resolve the active curve from it (and
@@ -774,7 +819,7 @@ impl App {
         // Profile mode: link the session to the profile that ordered it, so
         // resuming can't reattach a different piano's profile (see
         // `find_matching_profile`). `self.profile` is set by
-        // `finish_profiling` before this runs; Quick/Concert leave it None.
+        // `finish_profiling` before this runs, or by `--profile`.
         if let Some(profile) = &self.profile {
             flow.session_mut().profile_id = Some(profile.id.clone());
         }
@@ -1068,7 +1113,8 @@ impl App {
         self.state = AppState::ModeSelect;
         self.flow = None;
         self.profiling = None;
-        self.profile = None;
+        self.profile = self.cli_profile.clone();
+        self.recompute_stretch();
         self.tuning = None;
         self.complete = None;
         self.mode_select = ModeSelectScreen::new();
@@ -1167,6 +1213,8 @@ mod tests {
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
             target_curve_path: None,
             target_curve: None,
+            profile_path: None,
+            profile: None,
         }
     }
 
@@ -1514,6 +1562,88 @@ mod tests {
             app.stretch.as_ref().unwrap().offset_cents(21),
             StretchCurve::railsback_default().offset_cents(21)
         );
+    }
+
+    /// A profile of a stiff-string piano with partials on every key.
+    fn stiff_profile() -> PianoProfile {
+        let mut profile = PianoProfile::new();
+        for i in 0..88u8 {
+            let midi = i + 21;
+            let bass = ((69.0 - midi as f32) / 48.0).max(0.0);
+            let treble = ((midi as f32 - 69.0) / 39.0).max(0.0);
+            let b = 0.0002 + 0.0006 * bass * bass + 0.0006 * treble * treble;
+            let f0 = 440.0 * 2f32.powf((midi as f32 - 69.0) / 12.0);
+            let partials: Vec<crate::audio::Partial> = (1..=6u16)
+                .map(|n| {
+                    let nf = n as f32;
+                    crate::audio::Partial {
+                        n,
+                        freq_hz: nf * f0 * (1.0 + b * nf * nf).sqrt(),
+                        amplitude: 1.0 / nf,
+                    }
+                })
+                .collect();
+            profile.record_note_with_partials(midi, f0, 0.0, partials);
+        }
+        profile
+    }
+
+    #[test]
+    fn test_cli_profile_drives_register_stretch_from_the_start() {
+        let profile = stiff_profile();
+        let expected = StretchCurve::from_profile_register(&profile).unwrap();
+        let config = EffectiveConfig {
+            stretch: StretchMode::Register,
+            profile_path: Some(std::path::PathBuf::from("/profiles/piano.json")),
+            profile: Some(profile),
+            ..test_config(440.0)
+        };
+        let app = App::with_config(&config);
+        let stretch = app.stretch.as_ref().unwrap();
+        for midi in [21, 45, 69, 96, 108] {
+            assert_eq!(stretch.offset_cents(midi), expected.offset_cents(midi));
+        }
+        assert!(app
+            .status
+            .text_for(StatusId::ProfileStretch)
+            .is_some_and(|t| t.contains("register") && t.contains("piano.json")));
+    }
+
+    #[test]
+    fn test_cli_profile_comes_back_for_the_next_session() {
+        let profile = stiff_profile();
+        let expected = StretchCurve::from_profile_register(&profile).unwrap();
+        let config = EffectiveConfig {
+            stretch: StretchMode::Register,
+            profile_path: Some(std::path::PathBuf::from("piano.json")),
+            profile: Some(profile),
+            ..test_config(440.0)
+        };
+        let mut app = App::with_config(&config);
+        app.profile = None;
+        app.recompute_stretch();
+        app.reset();
+        assert_eq!(
+            app.stretch.as_ref().unwrap().offset_cents(21),
+            expected.offset_cents(21)
+        );
+    }
+
+    #[test]
+    fn test_register_without_profile_warns_and_uses_railsback() {
+        let config = EffectiveConfig {
+            stretch: StretchMode::Register,
+            ..test_config(440.0)
+        };
+        let app = App::with_config(&config);
+        assert_eq!(
+            app.stretch.as_ref().unwrap().offset_cents(21),
+            StretchCurve::railsback_default().offset_cents(21)
+        );
+        assert!(app
+            .status
+            .text_for(StatusId::ProfileStretch)
+            .is_some_and(|t| t.contains("Railsback")));
     }
 
     #[test]

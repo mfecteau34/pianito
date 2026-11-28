@@ -30,6 +30,8 @@ pub enum StatusId {
     OutOfRange,
     /// Targets come from a `--target-curve` file.
     TargetCurve,
+    /// Where a profile-based stretch curve comes from.
+    ProfileStretch,
 }
 
 /// Display severity, driving status-line styling.

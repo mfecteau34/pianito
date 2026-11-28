@@ -11,10 +11,28 @@ use pianito::audio::{
 };
 use pianito::config::{Args, Command, Config};
 use pianito::tuning::notes::Note;
+use pianito::tuning::profile::PianoProfile;
 use pianito::tuning::session::Session;
-use pianito::tuning::stretch::StretchCurve;
+use pianito::tuning::stretch::{StretchCurve, StretchMode};
 use pianito::tuning::temperament::Temperament;
 use pianito::ui::{self, App};
+
+/// Load a `--profile` file and check, before the TUI starts, that the stretch
+/// mode can use it: otherwise the mode would quietly fall back to Railsback.
+fn load_cli_profile(path: &std::path::Path, stretch: StretchMode) -> anyhow::Result<PianoProfile> {
+    use anyhow::Context;
+    let profile = PianoProfile::load(path)
+        .with_context(|| format!("cannot read profile {}", path.display()))?;
+    let fit = match stretch {
+        StretchMode::Profile => StretchCurve::from_profile(&profile).map(|_| ()),
+        StretchMode::Register => StretchCurve::from_profile_register(&profile).map(|_| ()),
+        StretchMode::Off | StretchMode::Railsback => {
+            anyhow::bail!("--profile only matters with --stretch profile or --stretch register")
+        }
+    };
+    fit.with_context(|| format!("cannot fit a stretch curve from {}", path.display()))?;
+    Ok(profile)
+}
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -22,6 +40,9 @@ fn main() -> anyhow::Result<()> {
     let mut effective = config.merge_with_args(&args);
     if let Some(path) = &effective.target_curve_path {
         effective.target_curve = Some(StretchCurve::from_file(path)?);
+    }
+    if let Some(path) = &effective.profile_path {
+        effective.profile = Some(load_cli_profile(path, effective.stretch)?);
     }
 
     match args.command {
