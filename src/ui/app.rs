@@ -281,6 +281,7 @@ impl App {
         let mode = match self.stretch_mode {
             StretchMode::Profile => "profile",
             StretchMode::Register => "register",
+            StretchMode::Wide => "wide",
             StretchMode::Off | StretchMode::Railsback => return,
         };
         let (text, severity) = match &config.profile_path {
@@ -1607,6 +1608,27 @@ mod tests {
             .status
             .text_for(StatusId::ProfileStretch)
             .is_some_and(|t| t.contains("register") && t.contains("piano.json")));
+    }
+
+    #[test]
+    fn test_cli_profile_drives_wide_stretch() {
+        let profile = stiff_profile();
+        let expected = StretchCurve::from_profile_wide(&profile).unwrap();
+        let register = StretchCurve::from_profile_register(&profile).unwrap();
+        let config = EffectiveConfig {
+            stretch: StretchMode::Wide,
+            profile_path: Some(std::path::PathBuf::from("piano.json")),
+            profile: Some(profile),
+            ..test_config(440.0)
+        };
+        let app = App::with_config(&config);
+        let stretch = app.stretch.as_ref().unwrap();
+        assert_eq!(stretch.offset_cents(21), expected.offset_cents(21));
+        assert!(stretch.offset_cents(21) < register.offset_cents(21));
+        assert!(app
+            .status
+            .text_for(StatusId::ProfileStretch)
+            .is_some_and(|t| t.contains("wide")));
     }
 
     #[test]

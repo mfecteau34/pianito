@@ -26,8 +26,9 @@ fn load_cli_profile(path: &std::path::Path, stretch: StretchMode) -> anyhow::Res
     let fit = match stretch {
         StretchMode::Profile => StretchCurve::from_profile(&profile).map(|_| ()),
         StretchMode::Register => StretchCurve::from_profile_register(&profile).map(|_| ()),
+        StretchMode::Wide => StretchCurve::from_profile_wide(&profile).map(|_| ()),
         StretchMode::Off | StretchMode::Railsback => {
-            anyhow::bail!("--profile only matters with --stretch profile or --stretch register")
+            anyhow::bail!("--profile only matters with --stretch profile, register or wide")
         }
     };
     fit.with_context(|| format!("cannot fit a stretch curve from {}", path.display()))?;

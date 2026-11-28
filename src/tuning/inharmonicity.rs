@@ -376,11 +376,32 @@ const REGISTER_MAX_NOTE_WEIGHT: f64 = 6.0;
 /// second profile of the same piano. The weights come out smooth and as
 /// tuners describe it: 8:4 octaves in the low bass, 4:2 through the middle,
 /// 2:1 in the treble. One piano only: the fit says nothing yet about others.
-const REGISTER_PAIRS: [(f64, f64, f64); 4] = [
+const REGISTER_PAIRS: OctaveBlend = [
     (1.0, 0.0, 0.0),
     (2.0, 1.654_724_482_720_594, -1.989_499_434_172_334),
     (3.0, -3.871_282_420_114_681, 0.862_501_438_885_910),
     (4.0, -0.740_139_789_027_818, -3.0),
+];
+
+/// A register-weighted octave rule: four `(j, a, b)` pairs, as described
+/// at [`REGISTER_PAIRS`].
+pub type OctaveBlend = [(f64, f64, f64); 4];
+
+/// The octave rule behind `--stretch wide`, same form as
+/// [`REGISTER_PAIRS`]. Fitted (28 Nov 2026, field test) to a technician's
+/// tuning of one upright, read two years after it was done (smoothed note
+/// to note, so single strings that drifted don't count), from that piano's
+/// measured `B`: RMS 2.4 c, 1.9 c without the bottom three keys (A0 sits
+/// 12 c below the rule: tuned lower by ear, or drifted). The rule keeps
+/// 8:4 octaves from the bass up to about C4 (still more than half at C4),
+/// then moves to 2:1 through the treble with some 6:3 at the top: a wider
+/// stretch than [`REGISTER_PAIRS`], deeper bass and tenor, a little higher
+/// treble. One tuning of one piano: drift since cannot be separated out.
+const WIDE_PAIRS: OctaveBlend = [
+    (1.0, 0.0, 0.0),
+    (2.0, -0.957_854_663_091_478, -2.452_424_708_590_882),
+    (3.0, -4.661_832_709_920_165, 1.515_994_720_272_498),
+    (4.0, -0.761_655_009_020_001, -2.999_984_201_286_492),
 ];
 
 /// Two straight lines in `ln B` meeting at a break: `B` falls gently down
@@ -526,10 +547,11 @@ fn median_abs(values: &[f64]) -> f64 {
     }
 }
 
-/// Octave pair weights for the octave whose lower note is at `index`.
-fn register_pair_weights(index: usize) -> [f64; 4] {
+/// Pair weights of an [`OctaveBlend`] for the octave whose lower note is at
+/// `index`.
+fn blend_pair_weights(blend: &OctaveBlend, index: usize) -> [f64; 4] {
     let t = (index as f64 - A4_INDEX as f64) / 12.0;
-    let logits = REGISTER_PAIRS.map(|(_, a, b)| a + b * t);
+    let logits = blend.map(|(_, a, b)| a + b * t);
     let top = logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let e = logits.map(|z| (z - top).exp());
     let sum: f64 = e.iter().sum();
@@ -538,12 +560,12 @@ fn register_pair_weights(index: usize) -> [f64; 4] {
 
 /// Widening (cents past a pure 2:1) of the octave from `index` to
 /// `index + 12`, with register-dependent pair weights.
-fn register_octave_widening_cents(hinge: &HingeB, index: usize) -> f64 {
+fn blend_octave_widening_cents(blend: &OctaveBlend, hinge: &HingeB, index: usize) -> f64 {
     let bl = hinge.b_at(index as f64);
     let bu = hinge.b_at(index as f64 + 12.0);
-    let weights = register_pair_weights(index);
+    let weights = blend_pair_weights(blend, index);
     let (mut num, mut den) = (0.0, 0.0);
-    for ((j, _, _), w) in REGISTER_PAIRS.iter().zip(weights) {
+    for ((j, _, _), w) in blend.iter().zip(weights) {
         let lower = 2.0 * j * (1.0 + bl * (2.0 * j) * (2.0 * j)).sqrt();
         let upper = j * (1.0 + bu * j * j).sqrt();
         num += w * lower / upper;
@@ -555,7 +577,17 @@ fn register_octave_widening_cents(hinge: &HingeB, index: usize) -> f64 {
 /// 88 stretch offsets from a [`HingeB`], with register-weighted octaves,
 /// anchored at A4 and integrated outward like [`stretch_offsets_from_b`].
 pub fn register_offsets_from_hinge(hinge: &HingeB) -> [f32; NOTE_COUNT] {
-    let rate = |i: usize| register_octave_widening_cents(hinge, i) / 12.0;
+    blend_offsets_from_hinge(&REGISTER_PAIRS, hinge)
+}
+
+/// 88 stretch offsets from a [`HingeB`] under the `--stretch wide` rule
+/// ([`WIDE_PAIRS`]).
+pub fn wide_offsets_from_hinge(hinge: &HingeB) -> [f32; NOTE_COUNT] {
+    blend_offsets_from_hinge(&WIDE_PAIRS, hinge)
+}
+
+fn blend_offsets_from_hinge(blend: &OctaveBlend, hinge: &HingeB) -> [f32; NOTE_COUNT] {
+    let rate = |i: usize| blend_octave_widening_cents(blend, hinge, i) / 12.0;
     let mut offsets = [0.0f64; NOTE_COUNT];
     for i in (A4_INDEX + 1)..NOTE_COUNT {
         offsets[i] = offsets[i - 1] + rate(i - 1);
@@ -574,6 +606,18 @@ pub fn register_offsets_from_hinge(hinge: &HingeB) -> [f32; NOTE_COUNT] {
 /// Errors when the profile has too few usable notes, or too few on either
 /// side of the break; the caller falls back to Railsback.
 pub fn register_stretch_from_profile(profile: &PianoProfile) -> Result<[f32; NOTE_COUNT]> {
+    Ok(register_offsets_from_hinge(&profile_hinge_b(profile)?))
+}
+
+/// Wide stretch for a profile (`--stretch wide`): as
+/// [`register_stretch_from_profile`], with the [`WIDE_PAIRS`] rule.
+pub fn wide_stretch_from_profile(profile: &PianoProfile) -> Result<[f32; NOTE_COUNT]> {
+    Ok(wide_offsets_from_hinge(&profile_hinge_b(profile)?))
+}
+
+/// Fit `B` per note up to C7 and model it as a [`HingeB`], for the
+/// register-weighted modes.
+fn profile_hinge_b(profile: &PianoProfile) -> Result<HingeB> {
     let mut measured = Vec::new();
     for (idx, slot) in profile
         .notes
@@ -590,15 +634,14 @@ pub fn register_stretch_from_profile(profile: &PianoProfile) -> Result<[f32; NOT
     }
     if measured.len() < REGISTER_MIN_NOTES {
         return Err(anyhow!(
-            "profile has too few notes with usable partials up to C7 ({} < {}) for the register-weighted stretch",
+            "profile has too few notes with usable partials up to C7 ({} < {}) for a register-weighted stretch",
             measured.len(),
             REGISTER_MIN_NOTES
         ));
     }
-    let hinge = fit_hinge_b(&measured).ok_or_else(|| {
+    fit_hinge_b(&measured).ok_or_else(|| {
         anyhow!("profile does not cover both the bass and the treble well enough to model inharmonicity")
-    })?;
-    Ok(register_offsets_from_hinge(&hinge))
+    })
 }
 
 #[cfg(test)]
@@ -997,9 +1040,9 @@ mod tests {
 
     #[test]
     fn register_pairs_go_from_wide_bass_octaves_to_plain_treble_ones() {
-        let bass = register_pair_weights(0);
-        let middle = register_pair_weights(A4_INDEX);
-        let treble = register_pair_weights(75);
+        let bass = blend_pair_weights(&REGISTER_PAIRS, 0);
+        let middle = blend_pair_weights(&REGISTER_PAIRS, A4_INDEX);
+        let treble = blend_pair_weights(&REGISTER_PAIRS, 75);
         assert!(bass[3] > 0.8, "A0 leans on 8:4: {bass:?}");
         assert!(middle[1] > 0.7, "A4 leans on 4:2: {middle:?}");
         assert!(treble[0] > 0.8, "C7 leans on 2:1: {treble:?}");
@@ -1053,5 +1096,70 @@ mod tests {
             );
         }
         assert!(register_stretch_from_profile(&profile).is_err());
+    }
+
+    // --- wide stretch (`--stretch wide`) ---
+
+    /// Reference values from the field-test script that fitted WIDE_PAIRS,
+    /// same synthetic piano as `register_offsets_match_the_fitting_script`.
+    #[test]
+    fn wide_offsets_match_the_fitting_script() {
+        let hinge = HingeB {
+            break_index: 36,
+            ln_b_at_break: 3.5e-4f64.ln(),
+            slope_below: -0.01,
+            slope_above: 0.105,
+        };
+        let offsets = wide_offsets_from_hinge(&hinge);
+        for (midi, expected) in [
+            (21, -45.3979),
+            (33, -26.8748),
+            (45, -11.281),
+            (57, -2.2263),
+            (69, 0.0),
+            (81, 2.4718),
+            (93, 7.922),
+            (108, 43.1815),
+        ] {
+            let got = offsets[midi - 21];
+            assert!(
+                (got - expected).abs() < 0.02,
+                "MIDI {midi}: {got} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn wide_keeps_bass_octaves_wide_further_up_than_register() {
+        // 8:4 still carries most of the weight at C3 and half at C4 under
+        // the wide rule; the register rule has handed over to 4:2 by then.
+        let c3 = 27;
+        let c4 = 39;
+        assert!(blend_pair_weights(&WIDE_PAIRS, c3)[3] > 0.7);
+        assert!(blend_pair_weights(&WIDE_PAIRS, c4)[3] > 0.5);
+        assert!(blend_pair_weights(&REGISTER_PAIRS, c4)[3] < 0.2);
+        // Both hand over to 2:1 in the treble.
+        assert!(blend_pair_weights(&WIDE_PAIRS, 63)[0] > 0.9);
+    }
+
+    #[test]
+    fn wide_stretch_is_deeper_than_register_in_the_bass() {
+        let hinge = HingeB {
+            break_index: 36,
+            ln_b_at_break: 3.5e-4f64.ln(),
+            slope_below: -0.01,
+            slope_above: 0.088,
+        };
+        let wide = wide_offsets_from_hinge(&hinge);
+        let register = register_offsets_from_hinge(&hinge);
+        for idx in [0, 12, 24] {
+            assert!(
+                wide[idx] < register[idx] - 3.0,
+                "key {idx}: wide {} vs register {}",
+                wide[idx],
+                register[idx]
+            );
+        }
+        assert_eq!(wide[A4_INDEX], 0.0);
     }
 }

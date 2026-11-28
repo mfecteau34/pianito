@@ -125,7 +125,7 @@ Flags:
 - `--beep` plays a short beep the moment a string first enters the in-tune
   zone (once per strike; silence re-arms it). It needs an audio output
   device. Without one, tuning continues and the status line shows a warning.
-- `--stretch <off|railsback|profile|register>` picks how tuning targets are
+- `--stretch <off|railsback|profile|register|wide>` picks how tuning targets are
   stretched: pure equal temperament, the built-in Railsback curve (the
   default), or a per-piano curve fitted from a profile. `profile` sets each
   octave from its 2:1, 4:2 and 6:3 partials with the same weights everywhere.
@@ -133,10 +133,14 @@ Flags:
   partials in the low bass, 4:2 through the middle, 2:1 in the treble. Its
   weights were fitted so that, on one upright, it follows a commercial
   tuner's computed curve to about 1 cent (4 cents at worst, A0); it has not
-  been checked on other pianos yet. Both fall back to Railsback until a
-  profile is loaded (after profiling, or with `--profile`).
+  been checked on other pianos yet. `wide` uses the same method with a
+  wider rule, taken from a technician's tuning of that upright: 8:4 octaves
+  from the bass up to about C4, then 2:1 through the treble. It puts the
+  bass and tenor lower than `register` (about 8 cents at A0-B1) and the top
+  octave a little higher. All three fall back to Railsback until a profile
+  is loaded (after profiling, or with `--profile`).
 - `--profile <FILE>` loads a saved profile (from the profiles folder) at
-  start, so `--stretch profile` or `--stretch register` can use it in Concert
+  start, so `--stretch profile`, `register` or `wide` can use it in Concert
   Pitch without profiling again. pianito only reads the file. It stops
   before the interface if the file can't be read or fitted, or if the
   stretch mode doesn't use a profile.
@@ -225,7 +229,7 @@ beep = false
 default_mode = "concert"
 
 # How stretch is applied to tuning targets: "off", "railsback", "profile",
-# or "register"
+# "register" or "wide"
 # (CLI --stretch overrides)
 stretch = "railsback"
 ```

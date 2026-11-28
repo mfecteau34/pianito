@@ -39,6 +39,10 @@ pub enum StretchMode {
     /// register: 8:4 partials in the bass, 4:2 in the middle, 2:1 in the
     /// treble (falls back to Railsback when none is loaded).
     Register,
+    /// Per-piano curve from a loaded profile with a wider stretch: 8:4
+    /// octaves from the bass up to the tenor, 2:1 in the treble (falls back
+    /// to Railsback when none is loaded).
+    Wide,
 }
 
 // NOTE: `Profile` falls back to `Railsback` in `resolve` below rather than
@@ -68,6 +72,11 @@ impl StretchMode {
             StretchMode::Register => Some(
                 profile
                     .and_then(|profile| StretchCurve::from_profile_register(profile).ok())
+                    .unwrap_or_else(StretchCurve::railsback_default),
+            ),
+            StretchMode::Wide => Some(
+                profile
+                    .and_then(|profile| StretchCurve::from_profile_wide(profile).ok())
                     .unwrap_or_else(StretchCurve::railsback_default),
             ),
         }
@@ -123,6 +132,14 @@ impl StretchCurve {
     /// Errors like [`Self::from_profile`] when the profile can't be fit.
     pub fn from_profile_register(profile: &PianoProfile) -> anyhow::Result<Self> {
         let offsets = crate::tuning::inharmonicity::register_stretch_from_profile(profile)?;
+        Ok(Self::from_offsets(offsets))
+    }
+
+    /// Build a per-piano curve from a loaded profile with the wide octave
+    /// rule (`--stretch wide`); see
+    /// [`crate::tuning::inharmonicity::wide_stretch_from_profile`].
+    pub fn from_profile_wide(profile: &PianoProfile) -> anyhow::Result<Self> {
+        let offsets = crate::tuning::inharmonicity::wide_stretch_from_profile(profile)?;
         Ok(Self::from_offsets(offsets))
     }
 

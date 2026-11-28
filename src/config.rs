@@ -58,7 +58,7 @@ pub struct Args {
     pub target_curve: Option<PathBuf>,
 
     /// Load a saved profile (a JSON file from the profiles folder) so
-    /// `--stretch profile` or `--stretch register` can use it without
+    /// `--stretch profile`, `register` or `wide` can use it without
     /// profiling again.
     #[arg(long, value_name = "FILE")]
     pub profile: Option<PathBuf>,
@@ -258,7 +258,7 @@ pub struct EffectiveConfig {
     /// `--profile` file, if given (CLI only). `main` loads it into
     /// [`Self::profile`] before the TUI starts.
     pub profile_path: Option<PathBuf>,
-    /// The loaded `--profile`: what `--stretch profile` / `register` fit
+    /// The loaded `--profile`: what `--stretch profile` / `register` / `wide` fit
     /// their curve from until a new profiling run replaces it.
     pub profile: Option<PianoProfile>,
 }
