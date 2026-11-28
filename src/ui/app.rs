@@ -281,6 +281,7 @@ impl App {
         app.resume = config.resume;
         app.cli_profile = config.profile.clone();
         app.profile = config.profile.clone();
+        app.mode_select.set_has_profile(app.profile.is_some());
         app.set_stretch_mode(config.stretch);
         if app.custom_curve.is_none() {
             app.announce_profile_stretch(config);
@@ -389,7 +390,7 @@ impl App {
         let mode = match session.mode {
             TuningMode::Quick => "Quick Tune",
             TuningMode::Concert => "Concert/Fixed Pitch",
-            TuningMode::Profile => "Profile",
+            TuningMode::Profile => "Worst Notes First",
         };
         format!(
             "{}, {}/88 notes done, last saved {}",
@@ -1302,25 +1303,46 @@ impl App {
 
     /// Start a new tuning session based on selected mode.
     fn start_session(&mut self) {
-        let mode: TuningMode = self.mode_select.selected().into();
+        let selected = self.mode_select.selected();
 
-        // Profiling makes the profile the curve needs; the other modes
-        // would tune right away, so check first (before calibrating).
-        if mode != TuningMode::Profile && self.refuse_tuning_without_curve() {
+        // Worst Notes First is ordered by the profile: without one there
+        // is nothing to order by.
+        if selected == SelectedMode::WorstFirst && self.profile.is_none() {
+            self.status.upsert(
+                StatusId::StretchUnavailable,
+                "Worst Notes First needs a profile: run Profile Piano first",
+                Severity::Warning,
+                Some(Duration::from_secs(10)),
+                Instant::now(),
+            );
             return;
         }
 
-        match mode {
-            TuningMode::Quick => {
+        // Profiling makes the profile the curve needs; the other modes
+        // would tune right away, so check first (before calibrating).
+        if selected != SelectedMode::Profile && self.refuse_tuning_without_curve() {
+            return;
+        }
+
+        match selected {
+            SelectedMode::QuickTune => {
                 self.state = AppState::Calibration;
                 self.calibration.reset();
             }
-            TuningMode::Concert => {
+            SelectedMode::ConcertPitch => {
                 self.temperament = Temperament::with_a4(self.configured_a4);
                 self.start_tuning(TuningMode::Concert, TuningOrder::new());
             }
-            TuningMode::Profile => {
+            SelectedMode::Profile => {
                 self.start_profiling();
+            }
+            SelectedMode::WorstFirst => {
+                self.temperament = Temperament::with_a4(self.configured_a4);
+                let tuning_order = match &self.profile {
+                    Some(profile) => self.profile_order(profile),
+                    None => return,
+                };
+                self.start_tuning(TuningMode::Profile, tuning_order);
             }
         }
     }
@@ -1464,33 +1486,34 @@ impl App {
         TuningOrder::from_deviations(&deviations)
     }
 
-    /// Finish profiling and transition to tuning.
+    /// Finish profiling: save the profile, link it to the open tuning file
+    /// and go back to the menu with Worst Notes First preselected. Nothing
+    /// is tuned yet - measuring and tuning are separate choices, so a
+    /// profile can be taken (or retaken) without committing to tune.
     fn finish_profiling(&mut self) {
         if let Some(profiling) = self.profiling.take() {
             let profile = profiling.take_profile();
+            let measured = profile.notes.iter().filter(|n| n.is_some()).count();
 
             // Save the profile; continue tuning either way. NOTE: no
             // eprintln! here — the TUI owns the terminal, so the failure is
             // parked in save_error for the status line (and for printing
             // after restore on quit).
-            let saved = if cfg!(test) {
+            let saved: anyhow::Result<()> = if cfg!(test) {
                 // Tests never write to the user's profiles folder.
                 Ok(())
             } else {
                 profile.save()
             };
+            let save_error = saved.as_ref().err().map(|e| e.to_string());
+            // This run uses the new profile from here on (Worst Notes
+            // First, the profile-fitted stretch modes), saved or not.
+            self.cli_profile = Some(profile.clone());
             match saved {
-                Err(e) => self.status.upsert(
-                    StatusId::SaveError,
-                    format!("Failed to save profile: {}", e),
-                    Severity::Warning,
-                    None,
-                    Instant::now(),
-                ),
+                Err(_) => {}
                 Ok(()) => {
                     // The open tuning file now uses this profile, and a new
                     // session from its menu starts from it.
-                    self.cli_profile = Some(profile.clone());
                     if let (Some(file), Some(path)) = (&mut self.current_file, profile.saved_path())
                     {
                         file.settings.profile = Some(ProfileRef {
@@ -1503,20 +1526,31 @@ impl App {
                 }
             }
 
-            // The new profile can change the targets (`--stretch profile`,
-            // `register`, `wide` fit their curve from it), so the order is
-            // built after the stretch is re-resolved, from the deviations
-            // against the targets about to be tuned to - not the ones the
-            // profile recorded while profiling (Railsback, without a loaded
-            // profile).
-            self.profile = Some(profile);
-            self.recompute_stretch();
-            let tuning_order = match &self.profile {
-                Some(profile) => self.profile_order(profile),
-                None => TuningOrder::new(),
-            };
-
-            self.start_tuning(TuningMode::Profile, tuning_order);
+            // Back to the menu; `reset` reloads the profile from
+            // `cli_profile` and re-resolves the stretch (`--stretch
+            // profile`, `register`, `wide` fit their curve from it), and
+            // Worst Notes First orders from the targets it will tune to.
+            self.reset();
+            self.mode_select.select(SelectedMode::WorstFirst);
+            match save_error {
+                Some(e) => self.status.upsert(
+                    StatusId::SaveError,
+                    format!("Failed to save profile: {} (kept for this run)", e),
+                    Severity::Warning,
+                    None,
+                    Instant::now(),
+                ),
+                None => self.status.upsert(
+                    StatusId::ResumeWarning,
+                    format!(
+                        "Profile saved ({}/88 notes). Worst Notes First tunes from it",
+                        measured
+                    ),
+                    Severity::Info,
+                    Some(Duration::from_secs(10)),
+                    Instant::now(),
+                ),
+            }
         }
     }
 
@@ -1835,6 +1869,7 @@ impl App {
         self.mode_select = ModeSelectScreen::new();
         self.mode_select.select(self.default_mode);
         self.mode_select.set_a4(self.configured_a4);
+        self.mode_select.set_has_profile(self.profile.is_some());
         self.after_file_opened();
         self.calibration = CalibrationScreen::new();
         self.status.clear(StatusId::SaveError);
@@ -1995,6 +2030,7 @@ impl App {
             SelectedMode::QuickTune => "Quick Tune",
             SelectedMode::ConcertPitch => "Concert Pitch",
             SelectedMode::Profile => "Profile",
+            SelectedMode::WorstFirst => "Worst Notes First",
         };
 
         let input = match &self.input_device {
@@ -2093,7 +2129,7 @@ mod tests {
         let mut app = App::new();
 
         app.handle_key(KeyCode::Up);
-        assert_eq!(app.mode_select.selected(), SelectedMode::Profile);
+        assert_eq!(app.mode_select.selected(), SelectedMode::WorstFirst);
 
         app.handle_key(KeyCode::Down);
         assert_eq!(app.mode_select.selected(), SelectedMode::QuickTune);
@@ -3861,6 +3897,65 @@ mod tuning_file_tests {
         let file = &TuningFileStore::at(dir.path()).list().0[0];
         let linked = file.settings.profile.as_ref().expect("profile linked");
         assert_eq!(Some(&linked.id), app.profile.as_ref().map(|p| &p.id));
+    }
+
+    #[test]
+    fn test_profiling_ends_on_the_menu_without_starting_a_tuning() {
+        let mut app = App::new();
+        app.mode_select.select(SelectedMode::Profile);
+        app.start_session();
+        assert_eq!(app.state(), AppState::Profiling);
+        app.finish_profiling();
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(app.flow.is_none(), "no tuning session opened");
+        assert!(app.profile.is_some(), "the new profile is loaded");
+        assert_eq!(app.mode_select.selected(), SelectedMode::WorstFirst);
+        assert!(app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .is_some_and(|t| t.contains("Profile saved")));
+    }
+
+    #[test]
+    fn test_worst_first_needs_a_profile() {
+        let mut app = App::new();
+        app.mode_select.select(SelectedMode::WorstFirst);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(app.flow.is_none());
+        assert!(app
+            .status
+            .text_for(StatusId::StretchUnavailable)
+            .is_some_and(|t| t.contains("run Profile Piano first")));
+    }
+
+    #[test]
+    fn test_worst_first_tunes_in_the_profile_order() {
+        let mut app = App::new();
+        // Every note on its target except D6, 9 c flat.
+        let d6 = 86 - 21;
+        let mut profile = PianoProfile::new();
+        for i in 0..88usize {
+            let midi = 21 + i as u8;
+            let target = app.target_for_midi(midi);
+            let freq = if i == d6 {
+                target * 2f32.powf(-9.0 / 1200.0)
+            } else {
+                target
+            };
+            profile.record_note(midi, freq, 0.0);
+        }
+        app.profile = Some(profile);
+        app.mode_select.select(SelectedMode::WorstFirst);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Tuning);
+        let flow = app.flow.as_mut().unwrap();
+        assert_eq!(flow.session().mode, TuningMode::Profile);
+        // The temperament octave first, then the worst note.
+        for _ in 0..13 {
+            flow.skip_current_note();
+        }
+        assert_eq!(flow.current_note().unwrap().midi, 86);
     }
 
     fn set_tolerance_in_form(app: &mut App, value: &str) {

@@ -141,9 +141,9 @@ Flags:
   octave a little higher. All three need a profile (made by profiling, or
   loaded with `--profile`) before any tuning starts: without one, Quick Tune
   and Concert Pitch refuse to start and say why, so a tuning never quietly
-  falls back to Railsback. Profile Piano still works, and tunes to the curve
-  fitted from the profile it has just made (or refuses, if that profile has
-  too few notes to fit). The profiling needle shows Railsback meanwhile, as
+  falls back to Railsback. Profile Piano still works; Worst Notes First then
+  tunes to the curve fitted from the profile it has just made (or refuses,
+  if that profile has too few notes to fit). The profiling needle shows Railsback meanwhile, as
   the curve can't exist until the profile does. `--resume` doesn't resume
   (and says why) if the session's curve can't be rebuilt.
   `register` and `wide` also refuse a fitted curve no piano would want:
@@ -173,7 +173,7 @@ Flags:
   off their targets; the search widens to match. If readings keep being
   ignored for 2 s, the status line says so.
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
-  `--stretch` (in Concert Pitch and Profile sessions, and after profiling).
+  `--stretch` (in Concert Pitch and Worst Notes First sessions).
   Use it to follow another tuner's computed targets or a technician's record.
   One line per key: the key (MIDI number `21`-`108` or name `A0`, `C#4`,
   `Bb3`) and its offset from equal temperament in cents:
@@ -207,7 +207,8 @@ changes nothing) and a link to the piano's profile.
   description, `Ctrl+S` (or `F2`) saves, `Esc` cancels.
 - Opening a file restores its settings and profile, then shows the usual
   menu. If the file has an unfinished tuning, a **Resume tuning** entry
-  comes first. `Esc` in the menu goes back to the list.
+  comes first (a Worst Notes First session where nothing was tuned yet is
+  not offered). `Esc` in the menu goes back to the list.
 - `S` (in the list, or in the menu of the open file) edits the settings:
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
   target-curve file (type a path; a copy is kept; empty for none) and the
@@ -223,7 +224,7 @@ changes nothing) and a link to the piano's profile.
   config file and the options given. To switch something off again:
   `--no-beep`, `--no-quick`, `--no-target-curve`, `--no-profile`.
 - A profile made with Profile Piano is linked to the open file
-  automatically. A linked profile that can't be found is reported; with
+  automatically, and Worst Notes First tunes from it. A linked profile that can't be found is reported; with
   `--stretch profile`, `register` or `wide`, tuning is then refused.
 - Deleting a tuning file keeps its profiles and sessions.
 - `--resume` opens the most recently used tuning file (or the one named
@@ -312,16 +313,19 @@ stretch = "railsback"
    - B1-G#3 (bichord, 2 strings): 2 steps. Mute the right string, tune the left, then unmute and match the right
    - A3-C8 (trichord, 3 strings): 4 steps. Mute the outer strings, tune the center, then left and right unisons
 
-### Profile mode
+### Profile Piano and Worst Notes First
 
-Profile mode measures the whole piano before tuning it. Play all 88 keys
+Profile Piano measures the whole piano and tunes nothing. Play all 88 keys
 (A0→C8) one at a time, and pianito records each note's deviation in cents. The
 profile is saved under the pianito data directory:
 
 - macOS: `~/Library/Application Support/pianito/profiles`
 - Linux: `~/.local/share/pianito/profiles` (or `$XDG_DATA_HOME/pianito/profiles`)
 
-Tuning then starts in a new order. The temperament octave (F3-F4) stays
+Then pianito goes back to the menu, with Worst Notes First selected: a
+profile can be taken (or retaken) without committing to tune. Worst Notes
+First tunes from the loaded profile (the one just made, the tuning file's,
+or `--profile`) in a new order. The temperament octave (F3-F4) stays
 first, and the remaining notes follow worst-deviation-first. The deviation
 is each note's distance to the target it is about to be tuned to: with
 `--stretch profile`, `register` or `wide`, that is the curve fitted from the

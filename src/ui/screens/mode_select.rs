@@ -16,10 +16,22 @@ pub enum SelectedMode {
     #[default]
     QuickTune,
     ConcertPitch,
+    /// Measure all 88 keys and save the piano's profile; tunes nothing.
     Profile,
+    /// Tune the notes farthest from their targets first, in the order the
+    /// profile gives (the session's mode is `TuningMode::Profile`).
+    WorstFirst,
 }
 
 impl SelectedMode {
+    /// Every entry, in menu order.
+    pub const ALL: [SelectedMode; 4] = [
+        SelectedMode::QuickTune,
+        SelectedMode::ConcertPitch,
+        SelectedMode::Profile,
+        SelectedMode::WorstFirst,
+    ];
+
     /// Get the mode title. `a4` is the configured reference (`--a4`).
     pub fn title(&self, a4: f32) -> String {
         match self {
@@ -29,11 +41,14 @@ impl SelectedMode {
             Self::ConcertPitch if is_concert_pitch(a4) => "Concert Pitch (A4 = 440 Hz)".to_string(),
             Self::ConcertPitch => format!("Fixed Pitch (A4 = {})", format_hz(a4)),
             Self::Profile => "Profile Piano".to_string(),
+            Self::WorstFirst => "Worst Notes First".to_string(),
         }
     }
 
-    /// Get the mode description. `a4` is the configured reference.
-    pub fn description(&self, a4: f32) -> String {
+    /// Get the mode description. `a4` is the configured reference;
+    /// `has_profile` whether a profile is loaded (Worst Notes First needs
+    /// one).
+    pub fn description(&self, a4: f32, has_profile: bool) -> String {
         match self {
             Self::QuickTune => "Calibrate to the piano's current pitch center, then tune all strings relative to that. Best for regular maintenance.".to_string(),
             Self::ConcertPitch if is_concert_pitch(a4) => "Tune all strings to standard concert pitch (A4 = 440 Hz). Use for pianos that are already close to pitch.".to_string(),
@@ -41,10 +56,35 @@ impl SelectedMode {
                 "Tune all strings to A4 = {} (set by --a4; concert pitch is 440 Hz). Use for pianos already close to that pitch.",
                 format_hz(a4)
             ),
-            Self::Profile => "Play all 88 keys (A0→C8) to measure deviations, then tune worst notes first while preserving the temperament octave.".to_string(),
+            Self::Profile => "Play all 88 keys (A0→C8) to measure each string and save the piano's profile. Nothing is tuned: pick Worst Notes First afterwards.".to_string(),
+            Self::WorstFirst if has_profile => "Tune the notes farthest from their targets first, in the order the saved profile gives, while preserving the temperament octave.".to_string(),
+            Self::WorstFirst => NEEDS_PROFILE.to_string(),
+        }
+    }
+
+    /// One-line description, for a menu too short for [`Self::description`].
+    pub fn short_description(&self, a4: f32, has_profile: bool) -> String {
+        match self {
+            Self::QuickTune => {
+                "Calibrate to the piano's pitch center, then tune to it.".to_string()
+            }
+            Self::ConcertPitch => format!(
+                "Tune all strings to A4 = {}. For pianos already close to it.",
+                format_hz(a4)
+            ),
+            Self::Profile => {
+                "Measure all 88 keys and save the piano's profile. Tunes nothing.".to_string()
+            }
+            Self::WorstFirst if has_profile => {
+                "Tune the farthest-off notes first, from the saved profile.".to_string()
+            }
+            Self::WorstFirst => NEEDS_PROFILE.to_string(),
         }
     }
 }
+
+/// Worst Notes First's description while no profile is loaded.
+const NEEDS_PROFILE: &str = "Needs a profile: run Profile Piano first (or start with --profile).";
 
 /// Whether `a4` is concert pitch, 440 Hz (to the display's 0.1 Hz).
 fn is_concert_pitch(a4: f32) -> bool {
@@ -68,7 +108,9 @@ impl From<SelectedMode> for TuningMode {
         match mode {
             SelectedMode::QuickTune => TuningMode::Quick,
             SelectedMode::ConcertPitch => TuningMode::Concert,
-            SelectedMode::Profile => TuningMode::Profile,
+            // Profile only measures; the session Worst Notes First starts
+            // is a Profile-mode session (ordered by the profile).
+            SelectedMode::Profile | SelectedMode::WorstFirst => TuningMode::Profile,
         }
     }
 }
@@ -85,6 +127,8 @@ pub struct ModeSelectScreen {
     resume_selected: bool,
     /// Name of the open tuning file, shown in the title.
     file_name: Option<String>,
+    /// Whether a profile is loaded (Worst Notes First's description).
+    has_profile: bool,
 }
 
 impl ModeSelectScreen {
@@ -96,7 +140,13 @@ impl ModeSelectScreen {
             resume: None,
             resume_selected: false,
             file_name: None,
+            has_profile: false,
         }
+    }
+
+    /// Whether a profile is loaded, for Worst Notes First's description.
+    pub fn set_has_profile(&mut self, has_profile: bool) {
+        self.has_profile = has_profile;
     }
 
     /// Offer (`Some(summary)`) or withdraw the "Resume tuning" entry. When
@@ -132,43 +182,43 @@ impl ModeSelectScreen {
         self.resume_selected = false;
     }
 
-    /// Select the next entry.
+    /// Select the next entry ("Resume tuning", when offered, sits before
+    /// the first mode; the list wraps).
     pub fn next(&mut self) {
         if self.is_resume_selected() {
             self.resume_selected = false;
-            self.selected = SelectedMode::QuickTune;
+            self.selected = SelectedMode::ALL[0];
             return;
         }
-        self.selected = match self.selected {
-            SelectedMode::QuickTune => SelectedMode::ConcertPitch,
-            SelectedMode::ConcertPitch => SelectedMode::Profile,
-            SelectedMode::Profile => {
-                if self.resume.is_some() {
-                    self.resume_selected = true;
-                }
-                SelectedMode::QuickTune
-            }
-        };
+        let i = self.position();
+        if i + 1 == SelectedMode::ALL.len() && self.resume.is_some() {
+            self.resume_selected = true;
+        }
+        self.selected = SelectedMode::ALL[(i + 1) % SelectedMode::ALL.len()];
     }
 
     /// Select the previous entry.
     pub fn prev(&mut self) {
+        let last = SelectedMode::ALL.len() - 1;
         if self.is_resume_selected() {
             self.resume_selected = false;
-            self.selected = SelectedMode::Profile;
+            self.selected = SelectedMode::ALL[last];
             return;
         }
-        self.selected = match self.selected {
-            SelectedMode::QuickTune => {
-                if self.resume.is_some() {
-                    self.resume_selected = true;
-                    return;
-                }
-                SelectedMode::Profile
-            }
-            SelectedMode::ConcertPitch => SelectedMode::QuickTune,
-            SelectedMode::Profile => SelectedMode::ConcertPitch,
-        };
+        let i = self.position();
+        if i == 0 && self.resume.is_some() {
+            self.resume_selected = true;
+            return;
+        }
+        self.selected = SelectedMode::ALL[(i + last) % SelectedMode::ALL.len()];
+    }
+
+    /// Index of the selected mode in [`SelectedMode::ALL`].
+    fn position(&self) -> usize {
+        SelectedMode::ALL
+            .iter()
+            .position(|&m| m == self.selected)
+            .unwrap_or(0)
     }
 }
 
@@ -200,22 +250,21 @@ impl Widget for &ModeSelectScreen {
         }
 
         // Entries: "Resume tuning" first when offered, then the modes.
-        let mut entries: Vec<(String, String, bool)> = Vec::new();
+        // Each: title, description, one-line description, selected.
+        let mut entries: Vec<(String, String, String, bool)> = Vec::new();
         if let Some(summary) = &self.resume {
             entries.push((
                 "Resume tuning".to_string(),
                 summary.clone(),
+                summary.clone(),
                 self.is_resume_selected(),
             ));
         }
-        for mode in [
-            SelectedMode::QuickTune,
-            SelectedMode::ConcertPitch,
-            SelectedMode::Profile,
-        ] {
+        for mode in SelectedMode::ALL {
             entries.push((
                 mode.title(self.a4),
-                mode.description(self.a4),
+                mode.description(self.a4, self.has_profile),
+                mode.short_description(self.a4, self.has_profile),
                 !self.is_resume_selected() && mode == self.selected,
             ));
         }
@@ -251,7 +300,7 @@ impl Widget for &ModeSelectScreen {
         title.render(chunks[0], buf);
 
         let options_area = chunks[2];
-        for (i, (title, description, is_selected)) in entries.iter().enumerate() {
+        for (i, (title, description, short, is_selected)) in entries.iter().enumerate() {
             let y_offset = i as u16 * (option_height + gap);
             if y_offset + option_height > options_area.height {
                 break;
@@ -262,7 +311,7 @@ impl Widget for &ModeSelectScreen {
                 width: options_area.width.saturating_sub(4),
                 height: option_height,
             };
-            render_mode_option(title, description, *is_selected, option_area, buf);
+            render_mode_option(title, description, short, *is_selected, option_area, buf);
         }
 
         // Help text at bottom
@@ -291,6 +340,7 @@ impl Widget for &ModeSelectScreen {
 fn render_mode_option(
     title: &str,
     description: &str,
+    short: &str,
     is_selected: bool,
     area: Rect,
     buf: &mut Buffer,
@@ -323,12 +373,18 @@ fn render_mode_option(
         title_style.add_modifier(Modifier::BOLD),
     );
 
-    // Description, word-wrapped over the lines left under the title; cut
-    // with "…" only if even those can't hold it.
+    // Description, word-wrapped over the lines left under the title; the
+    // one-line version when it doesn't fit, cut with "…" only if even that
+    // can't.
     if inner.height >= 2 && inner.width > 4 {
         let width = inner.width.saturating_sub(2) as usize;
         let max_lines = inner.height.saturating_sub(1) as usize;
-        for (i, line) in wrap_words(description, width, max_lines).iter().enumerate() {
+        let text = if wrap_words(description, width, usize::MAX).len() <= max_lines {
+            description
+        } else {
+            short
+        };
+        for (i, line) in wrap_words(text, width, max_lines).iter().enumerate() {
             buf.set_string(inner.x + 2, inner.y + 1 + i as u16, line, Theme::muted());
         }
     }
@@ -394,7 +450,8 @@ mod tests {
         for ending in [
             "regular maintenance.",
             "close to pitch.",
-            "temperament octave.",
+            "Worst Notes First afterwards.",
+            "start with --profile).",
         ] {
             assert!(text.contains(ending), "missing {:?} in {}", ending, text);
         }
@@ -406,7 +463,7 @@ mod tests {
             SelectedMode::ConcertPitch.title(442.0),
             "Fixed Pitch (A4 = 442 Hz)"
         );
-        let description = SelectedMode::ConcertPitch.description(439.5);
+        let description = SelectedMode::ConcertPitch.description(439.5, false);
         assert!(description.contains("A4 = 439.5 Hz"), "{}", description);
         assert!(!description.contains("standard concert pitch"));
         assert_eq!(
@@ -430,17 +487,26 @@ mod tests {
         screen.prev();
         assert!(screen.is_resume_selected());
         screen.prev();
-        assert_eq!(screen.selected(), SelectedMode::Profile);
+        assert_eq!(screen.selected(), SelectedMode::WorstFirst);
+        screen.next();
+        assert!(screen.is_resume_selected(), "last entry wraps to resume");
         screen.set_resume(None);
         assert!(!screen.is_resume_selected());
         screen.select(SelectedMode::QuickTune);
         screen.prev();
-        assert_eq!(screen.selected(), SelectedMode::Profile, "no resume: wraps");
+        assert_eq!(
+            screen.selected(),
+            SelectedMode::WorstFirst,
+            "no resume: wraps"
+        );
+        screen.next();
+        assert_eq!(screen.selected(), SelectedMode::QuickTune);
     }
 
     #[test]
-    fn test_four_entries_fit_at_80x24_without_cutting_text() {
+    fn test_five_entries_fit_at_80x24_without_cutting_text() {
         let mut screen = ModeSelectScreen::new();
+        screen.set_has_profile(true);
         screen.set_resume(Some("Concert Pitch, note C5, 30/88 done".into()));
         screen.set_file_name(Some("Étude salon".into()));
         let area = Rect::new(0, 0, 80, 24);
@@ -460,7 +526,8 @@ mod tests {
             text.contains("Resume tuning") && text.contains("30/88 done"),
             "{text}"
         );
-        assert!(text.contains("temperament octave."), "{text}");
+        assert!(text.contains("Tunes nothing."), "{text}");
+        assert!(text.contains("from the saved profile."), "{text}");
         assert!(text.contains("[Esc] Tuning files"), "{text}");
         assert!(!text.contains('…'), "{text}");
     }
@@ -473,5 +540,17 @@ mod tests {
             TuningMode::Concert
         );
         assert_eq!(TuningMode::from(SelectedMode::Profile), TuningMode::Profile);
+        assert_eq!(
+            TuningMode::from(SelectedMode::WorstFirst),
+            TuningMode::Profile
+        );
+    }
+
+    #[test]
+    fn test_worst_first_says_when_it_needs_a_profile() {
+        let without = SelectedMode::WorstFirst.description(440.0, false);
+        assert!(without.contains("run Profile Piano first"), "{without}");
+        let with = SelectedMode::WorstFirst.description(440.0, true);
+        assert!(with.contains("farthest from their targets"), "{with}");
     }
 }

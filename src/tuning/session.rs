@@ -137,6 +137,15 @@ impl Session {
         self.current_note_index >= 88
     }
 
+    /// Whether the session is worth offering to resume: not complete, and
+    /// not a Profile-mode session still on its first note. Profiling used
+    /// to open one automatically at its end, so a quit right after
+    /// measuring left an empty "unfinished" tuning behind; starting Worst
+    /// Notes First again is the same thing as resuming it.
+    pub fn is_resumable(&self) -> bool {
+        !self.is_complete() && !(self.mode == TuningMode::Profile && self.current_note_index == 0)
+    }
+
     /// Mark a note as completed.
     pub fn complete_note(&mut self, note_name: impl Into<String>, final_cents: f32) {
         self.completed_notes
@@ -210,7 +219,7 @@ impl Session {
     ) -> Option<&'a Session> {
         sessions
             .iter()
-            .filter(|s| !s.is_complete() && s.tuning_file_id.as_deref() == Some(file_id))
+            .filter(|s| s.is_resumable() && s.tuning_file_id.as_deref() == Some(file_id))
             .max_by_key(|s| s.updated_at)
     }
 
@@ -233,7 +242,7 @@ impl Session {
 
             if path.extension().is_some_and(|ext| ext == "json") {
                 if let Ok(session) = Self::load(&path) {
-                    if !session.is_complete() {
+                    if session.is_resumable() {
                         sessions.push((path, session));
                     }
                 }
@@ -571,5 +580,22 @@ mod tests {
         assert_eq!(loaded.version, 1);
         assert!(loaded.profile_id.is_none());
         assert_eq!(loaded.current_note_index, 3);
+    }
+
+    #[test]
+    fn test_untouched_profile_session_is_not_resumable() {
+        let mut profile = Session::new(TuningMode::Profile, 440.0);
+        profile.tuning_file_id = Some("piano".into());
+        assert!(!profile.is_resumable(), "nothing tuned yet");
+        let mut concert = Session::new(TuningMode::Concert, 440.0);
+        concert.tuning_file_id = Some("piano".into());
+        assert!(concert.is_resumable(), "other modes stay resumable");
+        let sessions = vec![profile.clone()];
+        assert!(Session::latest_unfinished_for(&sessions, "piano").is_none());
+
+        profile.complete_note("A0", 0.5);
+        assert!(profile.is_resumable(), "one note tuned: resumable");
+        let sessions = vec![profile];
+        assert!(Session::latest_unfinished_for(&sessions, "piano").is_some());
     }
 }
