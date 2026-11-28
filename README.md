@@ -146,6 +146,11 @@ Flags:
   too few notes to fit). The profiling needle shows Railsback meanwhile, as
   the curve can't exist until the profile does. `--resume` stops before the
   interface if the session's curve can't be rebuilt.
+  `register` and `wide` also refuse a fitted curve no piano would want:
+  one that steps down from a key to the next, puts A0 below -70 cents or C8
+  above +70 cents (a bad profile, e.g. a string left unmuted). Past C7,
+  where nothing is measured, the inharmonicity is extended no faster than a
+  fixed rate, so a steep fit can't fold the top octave over.
 - `--profile <FILE>` loads a saved profile (from the profiles folder) at
   start, so `--stretch profile`, `register` or `wide` can use it in Concert
   Pitch without profiling again. pianito only reads the file. It stops

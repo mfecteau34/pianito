@@ -419,11 +419,33 @@ pub struct HingeB {
     pub slope_above: f64,
 }
 
+/// Steepest climb of `ln B` per semitone used past C7, where nothing is
+/// measured. At `ln 4 / 12` (≈ 0.116), `B` quadruples every octave and
+/// partial 2 of a note climbs exactly as fast as partial 1 an octave up,
+/// so a 2:1 octave needs no widening; past it the model narrows octaves,
+/// which no piano does. Real trebles climb more slowly (about 0.09 on the
+/// upright this was fitted on); a fit steeper than this cap, carried 2
+/// octaves past its data, turned the top octave into nonsense (C8 from
+/// +68 to -274 c as the slope went from 0.09 to 0.14).
+pub const MAX_EXTRAPOLATED_B_SLOPE: f64 = 0.10;
+
 impl HingeB {
-    /// `B` at a key index; any index, including past C8.
+    /// `B` at a key index, from the two fitted lines; any index, including
+    /// past C8.
     pub fn b_at(&self, index: f64) -> f64 {
         let d = index - self.break_index as f64;
         (self.ln_b_at_break + self.slope_below * d.min(0.0) + self.slope_above * d.max(0.0)).exp()
+    }
+
+    /// `B` for the stretch: [`Self::b_at`] up to C7, the top of the fitted
+    /// data; past it, climbing no faster than [`MAX_EXTRAPOLATED_B_SLOPE`].
+    pub fn b_for_stretch(&self, index: f64) -> f64 {
+        let top = REGISTER_TOP_INDEX as f64;
+        if index <= top {
+            return self.b_at(index);
+        }
+        let slope = self.slope_above.min(MAX_EXTRAPOLATED_B_SLOPE);
+        (self.b_at(top).ln() + slope * (index - top)).exp()
     }
 }
 
@@ -560,9 +582,12 @@ fn blend_pair_weights(blend: &OctaveBlend, index: usize) -> [f64; 4] {
 
 /// Widening (cents past a pure 2:1) of the octave from `index` to
 /// `index + 12`, with register-dependent pair weights.
+///
+/// Never negative: stiffness only widens octaves. A narrower result can only
+/// come from an unphysical `B`, and would bend the curve back on itself.
 fn blend_octave_widening_cents(blend: &OctaveBlend, hinge: &HingeB, index: usize) -> f64 {
-    let bl = hinge.b_at(index as f64);
-    let bu = hinge.b_at(index as f64 + 12.0);
+    let bl = hinge.b_for_stretch(index as f64);
+    let bu = hinge.b_for_stretch(index as f64 + 12.0);
     let weights = blend_pair_weights(blend, index);
     let (mut num, mut den) = (0.0, 0.0);
     for ((j, _, _), w) in blend.iter().zip(weights) {
@@ -571,7 +596,7 @@ fn blend_octave_widening_cents(blend: &OctaveBlend, hinge: &HingeB, index: usize
         num += w * lower / upper;
         den += w;
     }
-    1200.0 * (num / den / 2.0).log2()
+    (1200.0 * (num / den / 2.0).log2()).max(0.0)
 }
 
 /// 88 stretch offsets from a [`HingeB`], with register-weighted octaves,
@@ -606,13 +631,59 @@ fn blend_offsets_from_hinge(blend: &OctaveBlend, hinge: &HingeB) -> [f32; NOTE_C
 /// Errors when the profile has too few usable notes, or too few on either
 /// side of the break; the caller falls back to Railsback.
 pub fn register_stretch_from_profile(profile: &PianoProfile) -> Result<[f32; NOTE_COUNT]> {
-    Ok(register_offsets_from_hinge(&profile_hinge_b(profile)?))
+    let offsets = register_offsets_from_hinge(&profile_hinge_b(profile)?);
+    check_plausible_stretch(&offsets)?;
+    Ok(offsets)
+}
+
+/// Lowest A0 offset accepted from a fitted curve, in cents. Generous: the
+/// deepest bass seen on the upright this was fitted on is about -56 c (a
+/// technician's tuning), PianoMeter's about -35 c.
+pub const PLAUSIBLE_A0_MIN_CENTS: f32 = -70.0;
+/// Highest C8 offset accepted from a fitted curve, in cents (that upright:
+/// about +40 c for `register`, +60 c for `wide`).
+pub const PLAUSIBLE_C8_MAX_CENTS: f32 = 70.0;
+
+/// Refuse a fitted curve no real piano would want, before anyone turns a
+/// pin to it. A bad profile (a string left unmuted, the previous key still
+/// ringing, noise) can push `B` far off; integrated over four octaves, that
+/// shows up at the ends, where a target 100 c above the string means a
+/// treble string raised a semitone and likely broken. Checks: the curve
+/// never steps down from one key to the next, A0 sits no lower than
+/// [`PLAUSIBLE_A0_MIN_CENTS`], C8 no higher than [`PLAUSIBLE_C8_MAX_CENTS`].
+pub fn check_plausible_stretch(offsets: &[f32; NOTE_COUNT]) -> Result<()> {
+    if let Some(i) = (1..NOTE_COUNT).find(|&i| offsets[i] < offsets[i - 1] - 0.01) {
+        return Err(anyhow!(
+            "fitted curve goes down at key {} ({:+.1} c after {:+.1} c): check the profile",
+            i + 1,
+            offsets[i],
+            offsets[i - 1]
+        ));
+    }
+    let (a0, c8) = (offsets[0], offsets[NOTE_COUNT - 1]);
+    if a0 < PLAUSIBLE_A0_MIN_CENTS {
+        return Err(anyhow!(
+            "fitted curve puts A0 at {:+.0} c (limit {:+.0}): re-profile, one string per note",
+            a0,
+            PLAUSIBLE_A0_MIN_CENTS
+        ));
+    }
+    if c8 > PLAUSIBLE_C8_MAX_CENTS {
+        return Err(anyhow!(
+            "fitted curve puts C8 at {:+.0} c (limit {:+.0}): re-profile, one string per note",
+            c8,
+            PLAUSIBLE_C8_MAX_CENTS
+        ));
+    }
+    Ok(())
 }
 
 /// Wide stretch for a profile (`--stretch wide`): as
 /// [`register_stretch_from_profile`], with the [`WIDE_PAIRS`] rule.
 pub fn wide_stretch_from_profile(profile: &PianoProfile) -> Result<[f32; NOTE_COUNT]> {
-    Ok(wide_offsets_from_hinge(&profile_hinge_b(profile)?))
+    let offsets = wide_offsets_from_hinge(&profile_hinge_b(profile)?);
+    check_plausible_stretch(&offsets)?;
+    Ok(offsets)
 }
 
 /// Fit `B` per note up to C7 and model it as a [`HingeB`], for the
@@ -982,6 +1053,60 @@ mod tests {
 
     /// Reference values from the field-test analysis script that fitted
     /// REGISTER_PAIRS, for a synthetic two-line B with its break at A3.
+    fn hinge_with(slope_below: f64, slope_above: f64) -> HingeB {
+        HingeB {
+            break_index: 36,
+            ln_b_at_break: (-8.2286f64),
+            slope_below,
+            slope_above,
+        }
+    }
+
+    #[test]
+    fn steep_treble_fit_no_longer_folds_the_top_octave() {
+        // A treble slope past ln4/12 used to narrow the top octaves (C8 far
+        // below C7). Capped and floored, the curve keeps climbing.
+        for slope in [0.12, 0.14, 0.2] {
+            let offsets = register_offsets_from_hinge(&hinge_with(-0.0135, slope));
+            for i in 1..NOTE_COUNT {
+                assert!(
+                    offsets[i] >= offsets[i - 1] - 1e-4,
+                    "slope {slope}: key {i} {} < {}",
+                    offsets[i],
+                    offsets[i - 1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slopes_under_the_cap_are_unchanged() {
+        // The 27 Nov profile's fit (slope above 0.088): C8 stays where the
+        // bench put it.
+        let offsets = register_offsets_from_hinge(&hinge_with(-0.013_459, 0.087_885));
+        assert!((offsets[87] - 41.7).abs() < 0.5, "C8 {}", offsets[87]);
+        assert!((offsets[0] + 31.1).abs() < 0.5, "A0 {}", offsets[0]);
+    }
+
+    #[test]
+    fn plausibility_check_accepts_this_piano_and_rejects_extremes() {
+        let fine = register_offsets_from_hinge(&hinge_with(-0.013_459, 0.087_885));
+        assert!(check_plausible_stretch(&fine).is_ok());
+        // Bass B doubling toward A0 (bad mutes): A0 near -83 c.
+        let deep = register_offsets_from_hinge(&hinge_with(-0.05, 0.087_885));
+        let err = check_plausible_stretch(&deep).unwrap_err().to_string();
+        assert!(err.contains("A0"), "{err}");
+        // Steep treble: C8 far past +70 c.
+        let sharp = register_offsets_from_hinge(&hinge_with(-0.013_459, 0.2));
+        let err = check_plausible_stretch(&sharp).unwrap_err().to_string();
+        assert!(err.contains("C8"), "{err}");
+        // A curve that steps down is refused.
+        let mut bent = fine;
+        bent[60] = bent[59] - 1.0;
+        let err = check_plausible_stretch(&bent).unwrap_err().to_string();
+        assert!(err.contains("goes down"), "{err}");
+    }
+
     #[test]
     fn register_offsets_match_the_fitting_script() {
         let hinge = HingeB {
@@ -998,8 +1123,10 @@ mod tests {
             (57, -1.3959),
             (69, 0.0),
             (81, 3.108),
-            (93, 9.4665),
-            (108, 35.4207),
+            // Past C7 the slope (0.105) is capped at 0.10: values from
+            // the fitting script with that cap.
+            (93, 10.3353),
+            (108, 47.102),
         ] {
             let got = offsets[midi - 21];
             assert!(
@@ -1118,8 +1245,8 @@ mod tests {
             (57, -2.2263),
             (69, 0.0),
             (81, 2.4718),
-            (93, 7.922),
-            (108, 43.1815),
+            (93, 8.759),
+            (108, 59.0509),
         ] {
             let got = offsets[midi - 21];
             assert!(
