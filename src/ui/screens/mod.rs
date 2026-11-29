@@ -7,6 +7,7 @@ pub mod file_settings;
 pub mod files;
 pub mod mode_select;
 pub mod profiling;
+pub mod raise_plan;
 pub mod tuning;
 
 pub use a4_advice::{A4AdviceAction, A4AdviceScreen};

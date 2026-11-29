@@ -368,6 +368,17 @@ key's deviation, or the check's, interpolated - rather than around its
 target, so a piano far off pitch (beyond `--max-deviation`) can still be
 profiled. Deviations are still recorded against the targets.
 
+Pitch raise: when the loaded profile has a note more than 20 cents below
+its final target, Worst Notes First and Concert Pitch first offer a
+pitch-raise session. In it, each note is read once before the pin is
+turned (its start pitch), then goes up at most 20 cents (straight to its
+final target if closer); the needle and the green zone follow that
+session target, and a line shows how far the final target still is. The
+end screen counts the notes left below their final target and suggests
+waiting about 3 weeks, then profiling again. Nothing is planned or stored
+between sessions; the pitch-raise screen only warns if this tuning file's
+last pitch-raise session is less than 3 weeks old.
+
 On the profiling screen: `Space` confirms the current note, `B` goes back,
 `S` skips a note, `Esc` goes back to the menu (the notes measured so far
 stay in the profiles folder, but are not loaded), `Q` quits.

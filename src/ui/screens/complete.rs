@@ -23,6 +23,8 @@ pub struct CompleteScreen {
     notes_warning: usize,
     /// Notes out of tune (>±15 cents).
     notes_out_of_tune: usize,
+    /// Pitch-raise session: what is left to do, and the suggestion.
+    raise_note: Option<String>,
     /// Total tuning duration.
     duration_secs: u64,
 }
@@ -66,7 +68,27 @@ impl CompleteScreen {
             notes_warning,
             notes_out_of_tune,
             duration_secs: 0,
+            raise_note: None,
         }
+    }
+
+    /// After a pitch-raise session: `still_below` notes stopped short of
+    /// their final target, by up to `max_left` cents.
+    pub fn with_raise_summary(mut self, still_below: usize, max_left: f32) -> Self {
+        self.raise_note = Some(if still_below == 0 {
+            "Pitch raise: every note reached its final target. Let the piano settle, \
+             then Profile Piano again to check it held."
+                .to_string()
+        } else {
+            format!(
+                "Pitch raise: {} notes still below their final target (up to {:.0} c). \
+                 Wait about {} weeks, then Profile Piano again (e.g. \"Raise 2\").",
+                still_below,
+                max_left,
+                crate::ui::screens::raise_plan::RAISE_WAIT_DAYS / 7
+            )
+        });
+        self
     }
 
     /// Set the session duration.
@@ -130,6 +152,18 @@ impl Widget for &CompleteScreen {
             .style(quality.1)
             .alignment(Alignment::Center);
         congrats.render(chunks[0], buf);
+        if let Some(note) = &self.raise_note {
+            let below = Rect {
+                y: chunks[0].y + 1,
+                height: chunks[0].height.saturating_sub(1),
+                ..chunks[0]
+            };
+            Paragraph::new(note.as_str())
+                .style(Theme::accent())
+                .alignment(Alignment::Center)
+                .wrap(ratatui::widgets::Wrap { trim: true })
+                .render(below, buf);
+        }
 
         // Summary stats
         let stats_area = chunks[2];

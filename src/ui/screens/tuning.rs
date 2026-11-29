@@ -270,6 +270,37 @@ pub struct TuningScreen {
     /// item), `0.0..=1.0`. Fed from pitch-detection confidence while
     /// muting - see [`Self::set_mute_level`].
     mute_level: f32,
+    /// Pitch-raise session: this note's start pitch and capped target.
+    raise: Option<RaiseNote>,
+}
+
+/// Readings that must agree for the start pitch to be taken.
+const START_READINGS: usize = 5;
+/// Their largest spread, in cents.
+const START_SPREAD_CENTS: f32 = 2.0;
+
+/// A note in a pitch-raise session. Its target is not known until the
+/// start pitch is read (one strike, before the pin is turned): then it is
+/// the start pitch raised by at most `cap` cents, never past the final
+/// target (a note already within `cap` of it, or above it, goes straight
+/// to it).
+#[derive(Debug, Clone)]
+struct RaiseNote {
+    /// The real target (temperament + stretch).
+    final_target: f32,
+    /// Most this session raises the note, in cents.
+    cap: f32,
+    /// Where the start pitch is searched: `final_target` moved by the
+    /// note's deviation in the profile.
+    expected: f32,
+    /// Latest readings while waiting for the start pitch.
+    readings: Vec<f32>,
+    /// The start pitch, once read.
+    start: Option<f32>,
+}
+
+fn cents_between(a: f32, b: f32) -> f32 {
+    1200.0 * (a / b).log2()
 }
 
 impl TuningScreen {
@@ -315,7 +346,119 @@ impl TuningScreen {
             lock_anim: LockAnimation::new(),
             last_tick: None,
             mute_level: 0.0,
+            raise: None,
         }
+    }
+
+    /// Make this a pitch-raise note: the target waits for the start pitch
+    /// (see [`RaiseNote`]). `expected_cents`: the note's deviation from
+    /// `final_target` in the profile (where its start is searched); `cap`:
+    /// the most it goes up this session.
+    pub fn set_raise(&mut self, expected_cents: f32, cap: f32) {
+        let final_target = self.target_freq;
+        self.raise = Some(RaiseNote {
+            final_target,
+            cap,
+            expected: final_target * 2f32.powf(expected_cents / 1200.0),
+            readings: Vec::new(),
+            start: None,
+        });
+    }
+
+    /// Whether the start pitch is still being read (pitch raise, a string
+    /// to tune - not a muting step).
+    pub fn awaits_start_pitch(&self) -> bool {
+        !self.shows_mute_level() && self.raise.as_ref().is_some_and(|r| r.start.is_none())
+    }
+
+    /// Frequency the detection should search around: the expected start
+    /// while it is being read, else the target.
+    pub fn detection_center(&self) -> f32 {
+        match &self.raise {
+            Some(r) if r.start.is_none() => r.expected,
+            _ => self.target_freq,
+        }
+    }
+
+    /// A reading while the start pitch is being read. Once
+    /// [`START_READINGS`] agree, the start is their median and the
+    /// session's target is set from it. Returns `true` then.
+    pub fn feed_start_reading(&mut self, freq: f32) -> bool {
+        self.detected_freq = Some(freq);
+        let Some(raise) = &mut self.raise else {
+            return false;
+        };
+        if raise.start.is_some() {
+            return false;
+        }
+        raise.readings.push(freq);
+        if raise.readings.len() > START_READINGS {
+            raise.readings.remove(0);
+        }
+        if raise.readings.len() < START_READINGS {
+            return false;
+        }
+        let lo = raise.readings.iter().copied().fold(f32::INFINITY, f32::min);
+        let hi = raise
+            .readings
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        if cents_between(hi, lo) > START_SPREAD_CENTS {
+            return false;
+        }
+        let mut sorted = raise.readings.clone();
+        sorted.sort_by(f32::total_cmp);
+        let start = sorted[sorted.len() / 2];
+        raise.start = Some(start);
+        let below = cents_between(raise.final_target, start);
+        self.target_freq = if below > raise.cap {
+            start * 2f32.powf(raise.cap / 1200.0)
+        } else {
+            raise.final_target
+        };
+        self.detected_freq = None;
+        true
+    }
+
+    /// Pitch raise: how far (cents) the session's target is below the
+    /// final one; `None` outside a raise or before the start pitch.
+    pub fn raise_remaining(&self) -> Option<f32> {
+        let raise = self.raise.as_ref()?;
+        raise.start?;
+        Some(cents_between(raise.final_target, self.target_freq).max(0.0))
+    }
+
+    /// The pitch-raise line shown above the meter, if any.
+    fn raise_line(&self) -> Option<String> {
+        let raise = self.raise.as_ref()?;
+        Some(match raise.start {
+            None => match self.detected_freq {
+                Some(f) => format!(
+                    "Pitch raise: strike once, don't turn the pin yet. Start pitch: {:.2} Hz...",
+                    f
+                ),
+                None => {
+                    "Pitch raise: strike once, don't turn the pin yet (reading the start pitch)"
+                        .to_string()
+                }
+            },
+            Some(start) => {
+                let remaining = cents_between(raise.final_target, self.target_freq).max(0.0);
+                let raised = cents_between(self.target_freq, start);
+                if remaining < 0.05 {
+                    format!(
+                        "Pitch raise: this note goes to its final target ({:+.0} c)",
+                        raised
+                    )
+                } else {
+                    format!(
+                        "Pitch raise: +{:.0} c this session; final target {:.0} c higher",
+                        raised, remaining
+                    )
+                }
+            }
+        })
     }
 
     /// Set the in-tune tolerance in cents.
@@ -537,8 +680,31 @@ impl Widget for &TuningScreen {
         // deferred item - there's no pitch target to plot while damping
         // strings, but the area shouldn't just sit blank), or the normal
         // cents meter otherwise.
+        // Pitch raise: one line above the meter.
+        let mut meter_area = areas.meter;
+        if let Some(line) = self.raise_line() {
+            if meter_area.height > 1 {
+                Paragraph::new(line)
+                    .style(Theme::accent())
+                    .alignment(Alignment::Center)
+                    .render(
+                        Rect {
+                            height: 1,
+                            ..meter_area
+                        },
+                        buf,
+                    );
+                meter_area.y += 1;
+                meter_area.height -= 1;
+            }
+        }
         if self.shows_mute_level() {
-            MuteLevel::new(self.mute_level).render(areas.meter, buf);
+            MuteLevel::new(self.mute_level).render(meter_area, buf);
+        } else if self.awaits_start_pitch() {
+            // No target yet: nothing to judge.
+            Meter::listening()
+                .tolerance(self.tolerance)
+                .render(meter_area, buf);
         } else {
             let meter = if self.detected_freq.is_some() {
                 Meter::new(self.cents_deviation)
@@ -549,7 +715,7 @@ impl Widget for &TuningScreen {
             } else {
                 Meter::listening().tolerance(self.tolerance)
             };
-            meter.render(areas.meter, buf);
+            meter.render(meter_area, buf);
         }
 
         // Help text
@@ -1068,5 +1234,33 @@ mod tests {
         let rendered = render_to_string(&screen, 80, 24);
 
         assert!(rendered.contains("Listening..."), "normal meter expected");
+    }
+
+    #[test]
+    fn test_raise_note_close_to_its_target_goes_straight_to_it() {
+        let target = 440.0;
+        for (start_cents, expected_target) in [(-10.0, 440.0), (5.0, 440.0)] {
+            let mut screen = TuningScreen::new("A4", 0, 88, target, 1, 69);
+            screen.set_raise(start_cents, 20.0);
+            let start = target * 2f32.powf(start_cents / 1200.0);
+            for _ in 0..START_READINGS {
+                screen.feed_start_reading(start);
+            }
+            assert!(!screen.awaits_start_pitch());
+            assert!((screen.target_freq() - expected_target).abs() < 1e-3);
+            assert_eq!(screen.raise_remaining(), Some(0.0));
+        }
+    }
+
+    #[test]
+    fn test_unsteady_start_readings_are_not_taken() {
+        let mut screen = TuningScreen::new("A4", 0, 88, 440.0, 1, 69);
+        screen.set_raise(-60.0, 20.0);
+        for hz in [425.0, 426.0, 427.0, 428.0, 429.0] {
+            assert!(!screen.feed_start_reading(hz));
+        }
+        assert!(screen.awaits_start_pitch());
+        let text = render_to_string(&screen, 80, 24);
+        assert!(text.contains("Pitch raise: strike once"), "{text}");
     }
 }

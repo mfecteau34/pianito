@@ -99,6 +99,10 @@ pub struct Session {
     /// (and saved before tuning files existed).
     #[serde(default)]
     pub tuning_file_id: Option<String>,
+    /// Pitch-raise session: the most each note goes up (cents). `None` for
+    /// a normal session, tuned to the final targets.
+    #[serde(default)]
+    pub raise_cap: Option<f32>,
 }
 
 impl Session {
@@ -116,6 +120,7 @@ impl Session {
             created_at: now,
             updated_at: now,
             profile_id: None,
+            raise_cap: None,
             tuning_file_id: None,
         }
     }

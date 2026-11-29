@@ -270,7 +270,7 @@ impl Widget for &A4AdviceScreen {
                 if impact.raised_over_pitch_raise > 0 {
                     lines.push(Line::from(Span::styled(
                         format!(
-                            "  {} notes go up more than {:.0} c: a rough first pass (pitch raise) is safer.",
+                            "  {} notes go up more than {:.0} c: Worst Notes First will offer a pitch-raise session.",
                             impact.raised_over_pitch_raise, PITCH_RAISE_CENTS
                         ),
                         Theme::warning(),

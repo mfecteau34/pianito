@@ -23,6 +23,7 @@ use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     files::{FileEntry, FilesAction},
     mode_select::SelectedMode,
+    raise_plan::{RaiseChoice, RaisePlanScreen, RAISE_CAP_CENTS},
     A4AdviceAction, A4AdviceScreen, CalibrationScreen, CompleteScreen, FilesScreen,
     ModeSelectScreen, ProfilingScreen, TuningScreen,
 };
@@ -42,6 +43,8 @@ pub enum AppState {
     Profiling,
     /// After profiling: the recommended A4, to confirm or edit.
     A4Advice,
+    /// Before a session, notes far below their targets: pitch raise?
+    RaisePlan,
     /// Main tuning screen.
     Tuning,
     /// Session complete.
@@ -66,6 +69,14 @@ pub struct App {
     profiling: Option<ProfilingScreen>,
     /// The A4 recommendation shown after profiling.
     a4_advice: Option<A4AdviceScreen>,
+    /// The pitch-raise choice, and the mode it is for.
+    raise_plan: Option<(RaisePlanScreen, SelectedMode)>,
+    /// Cap (cents) for the next session `start_tuning` opens: a pitch
+    /// raise. Taken by it.
+    next_raise_cap: Option<f32>,
+    /// Pitch raise: notes confirmed short of their final target (MIDI,
+    /// cents left), for the end screen.
+    raise_left: Vec<(u8, f32)>,
     /// Profiles folder in place of the user's (tests).
     #[cfg(test)]
     profiles_root: Option<std::path::PathBuf>,
@@ -192,6 +203,9 @@ impl App {
             calibration: CalibrationScreen::new(),
             profiling: None,
             a4_advice: None,
+            raise_plan: None,
+            next_raise_cap: None,
+            raise_left: Vec::new(),
             #[cfg(test)]
             profiles_root: None,
             profile: None,
@@ -1228,7 +1242,7 @@ impl App {
     /// pitch each key is.
     pub fn current_target_freq(&self) -> Option<f32> {
         match self.state {
-            AppState::Tuning => self.tuning.as_ref().map(|t| t.target_freq()),
+            AppState::Tuning => self.tuning.as_ref().map(|t| t.detection_center()),
             // Around the piano's general pitch (pitch check), not the bare
             // target: a piano far off pitch must still be found.
             AppState::Profiling => self.profiling.as_ref().and_then(|p| p.detection_center()),
@@ -1290,6 +1304,7 @@ impl App {
             AppState::Calibration => self.handle_calibration_key(key),
             AppState::Profiling => self.handle_profiling_key(key),
             AppState::A4Advice => self.handle_a4_advice_key(KeyEvent::new(key, KeyModifiers::NONE)),
+            AppState::RaisePlan => self.handle_raise_plan_key(key),
             AppState::Tuning => self.handle_tuning_key(key),
             AppState::Complete => self.handle_complete_key(key),
         }
@@ -1408,6 +1423,77 @@ impl App {
             return;
         }
 
+        // Notes far below their targets: offer a pitch raise first.
+        if matches!(
+            selected,
+            SelectedMode::WorstFirst | SelectedMode::ConcertPitch
+        ) {
+            if let Some(screen) = self.raise_plan_screen() {
+                self.raise_plan = Some((screen, selected));
+                self.state = AppState::RaisePlan;
+                return;
+            }
+        }
+        self.begin_session(selected);
+    }
+
+    /// The pitch-raise screen, if the loaded profile has a note more than
+    /// [`RAISE_CAP_CENTS`] below its final target (at the configured A4).
+    fn raise_plan_screen(&self) -> Option<RaisePlanScreen> {
+        let profile = self.profile.as_ref()?;
+        let temperament = Temperament::with_a4(self.configured_a4);
+        let target = |midi: u8| {
+            let base = temperament.frequency(midi);
+            match &self.stretch {
+                Some(curve) => curve.apply(base, midi),
+                None => base,
+            }
+        };
+        let impact =
+            PitchAdvice::new(profile, self.configured_a4, target).impact(self.configured_a4);
+        RaisePlanScreen::needed(&impact)
+            .then(|| RaisePlanScreen::new(impact, self.days_since_last_raise()))
+    }
+
+    /// Days since the open tuning file's last pitch-raise session.
+    fn days_since_last_raise(&self) -> Option<i64> {
+        let id = self.current_file.as_ref()?.id.clone();
+        self.saved_sessions()
+            .iter()
+            .filter(|s| s.raise_cap.is_some() && s.tuning_file_id.as_deref() == Some(&id))
+            .map(|s| s.updated_at)
+            .max()
+            .map(|last| (chrono::Utc::now() - last).num_days())
+    }
+
+    /// Key on the pitch-raise screen.
+    fn handle_raise_plan_key(&mut self, key: KeyCode) {
+        let Some((screen, mode)) = &mut self.raise_plan else {
+            self.state = AppState::ModeSelect;
+            return;
+        };
+        let mode = *mode;
+        match screen.handle_key(key) {
+            RaiseChoice::None => {}
+            RaiseChoice::Back => {
+                self.raise_plan = None;
+                self.state = AppState::ModeSelect;
+            }
+            RaiseChoice::Full => {
+                self.raise_plan = None;
+                self.begin_session(mode);
+            }
+            RaiseChoice::Raise => {
+                self.raise_plan = None;
+                self.next_raise_cap = Some(RAISE_CAP_CENTS);
+                self.begin_session(mode);
+                self.next_raise_cap = None;
+            }
+        }
+    }
+
+    /// Start `selected` (its checks done).
+    fn begin_session(&mut self, selected: SelectedMode) {
         match selected {
             SelectedMode::QuickTune => {
                 self.state = AppState::Calibration;
@@ -1906,6 +1992,8 @@ impl App {
             flow.session_mut().profile_id = Some(profile.id.clone());
         }
         flow.session_mut().tuning_file_id = self.current_file.as_ref().map(|f| f.id.clone());
+        flow.session_mut().raise_cap = self.next_raise_cap.take();
+        self.raise_left.clear();
         self.flow = Some(flow);
         self.state = AppState::Tuning;
         self.setup_current_note();
@@ -1936,6 +2024,19 @@ impl App {
             );
             tuning.set_completed_notes(current.completed_chromatic_indices);
             tuning.set_tolerance(self.tolerance);
+            // Pitch raise: the target waits for the start pitch, searched
+            // where the profile measured the note.
+            let cap = self.flow.as_ref().and_then(|f| f.session().raise_cap);
+            if let Some(cap) = cap {
+                let expected = self
+                    .profile
+                    .as_ref()
+                    .and_then(|p| p.notes.get(current.midi as usize - 21)?.as_ref())
+                    .filter(|n| n.frequency > 0.0)
+                    .map(|n| 1200.0 * (n.frequency / current.target_freq).log2())
+                    .unwrap_or(0.0);
+                tuning.set_raise(expected, cap);
+            }
             self.tuning = Some(tuning);
         }
     }
@@ -1987,6 +2088,20 @@ impl App {
                 }
             }
             AppState::Tuning => {
+                // Pitch raise: first the start pitch (no target yet).
+                if let Some(tuning) = self.tuning.as_mut().filter(|t| t.awaits_start_pitch()) {
+                    let center = tuning.detection_center();
+                    let off = 1200.0 * (freq / center).log2();
+                    if confidence > 0.6
+                        && off.abs() <= self.max_deviation.max(200.0)
+                        && tuning.feed_start_reading(freq)
+                    {
+                        if let Some(flow) = &mut self.flow {
+                            flow.rearm_beep_latch();
+                        }
+                    }
+                    return;
+                }
                 if let Some(tuning) = &mut self.tuning {
                     let target = tuning.target_freq();
                     let cents = match &self.flow {
@@ -2058,6 +2173,16 @@ impl App {
         let Some(tuning) = &mut self.tuning else {
             return;
         };
+        if tuning.awaits_start_pitch() {
+            self.status.upsert(
+                StatusId::OutOfTolerance,
+                "Pitch raise: strike the note once first, to read its start pitch",
+                Severity::Info,
+                Some(Self::OUT_OF_TOLERANCE_WARNING_TTL),
+                Instant::now(),
+            );
+            return;
+        }
 
         // For multi-string notes (bichord/trichord), advance through steps
         if tuning.is_multi_string() && tuning.next_step() {
@@ -2100,6 +2225,20 @@ impl App {
         }
         self.out_of_tolerance_confirmed = false;
         self.status.clear(StatusId::OutOfTolerance);
+
+        // Pitch raise: remember how far this note still is from its final
+        // target, for the end screen.
+        let left = self.tuning.as_ref().and_then(TuningScreen::raise_remaining);
+        let midi = self
+            .flow
+            .as_ref()
+            .and_then(TuningFlow::current_note)
+            .map(|n| n.midi);
+        if let (Some(left), Some(midi)) = (left, midi) {
+            if left > self.tolerance {
+                self.raise_left.push((midi, left));
+            }
+        }
 
         let finished = self
             .flow
@@ -2178,7 +2317,16 @@ impl App {
             .as_ref()
             .map(|flow| flow.session().completed_notes.clone())
             .unwrap_or_default();
-        self.complete = Some(CompleteScreen::new(completed_notes, self.tolerance));
+        let mut complete = CompleteScreen::new(completed_notes, self.tolerance);
+        if self
+            .flow
+            .as_ref()
+            .is_some_and(|f| f.session().raise_cap.is_some())
+        {
+            let max_left = self.raise_left.iter().map(|&(_, c)| c).fold(0.0, f32::max);
+            complete = complete.with_raise_summary(self.raise_left.len(), max_left);
+        }
+        self.complete = Some(complete);
         self.state = AppState::Complete;
     }
 
@@ -2254,6 +2402,11 @@ impl App {
             }
             AppState::A4Advice => {
                 if let Some(screen) = &self.a4_advice {
+                    frame.render_widget(screen, area);
+                }
+            }
+            AppState::RaisePlan => {
+                if let Some((screen, _)) = &self.raise_plan {
                     frame.render_widget(screen, area);
                 }
             }
@@ -4492,6 +4645,116 @@ mod tuning_file_tests {
             profile.record_note(midi, et * 2f32.powf(cents / 1200.0), cents);
         }
         profile
+    }
+
+    /// App with a profile `cents` off on every key, Worst Notes First
+    /// selected.
+    fn flat_app(cents: f32) -> App {
+        let mut app = App::new();
+        app.set_stretch_mode(StretchMode::Off);
+        app.profile = Some(offset_profile(cents));
+        app.mode_select.select(SelectedMode::WorstFirst);
+        app
+    }
+
+    #[test]
+    fn test_notes_far_below_offer_a_pitch_raise() {
+        let mut app = flat_app(-60.0);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::RaisePlan);
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect, "Back");
+
+        // Within the cap: no pitch-raise screen.
+        let mut app = flat_app(-15.0);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Tuning);
+        assert_eq!(app.flow.as_ref().unwrap().session().raise_cap, None);
+    }
+
+    #[test]
+    fn test_recent_pitch_raise_is_warned() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        let id = app.current_file.as_ref().unwrap().id.clone();
+        let mut last = Session::new(TuningMode::Profile, 440.0);
+        last.tuning_file_id = Some(id);
+        last.raise_cap = Some(RAISE_CAP_CENTS);
+        last.updated_at = chrono::Utc::now() - chrono::Duration::days(10);
+        app.test_sessions = vec![last];
+        assert_eq!(app.days_since_last_raise(), Some(10));
+        app.set_stretch_mode(StretchMode::Off);
+        app.profile = Some(offset_profile(-60.0));
+        let screen = app.raise_plan_screen().expect("pitch raise offered");
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(&screen, area, &mut buf);
+        let text: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol().to_string())
+            .collect();
+        assert!(text.contains("10 days ago"), "{text}");
+    }
+
+    #[test]
+    fn test_full_targets_anyway() {
+        let mut app = flat_app(-60.0);
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Tuning);
+        assert_eq!(app.flow.as_ref().unwrap().session().raise_cap, None);
+        assert!(!app.tuning.as_ref().unwrap().awaits_start_pitch());
+    }
+
+    #[test]
+    fn test_pitch_raise_session_caps_each_note_from_its_start_pitch() {
+        let mut app = flat_app(-60.0);
+        app.handle_key(KeyCode::Enter); // pitch-raise screen
+        app.handle_key(KeyCode::Enter); // pitch-raise session
+        assert_eq!(app.state(), AppState::Tuning);
+        assert_eq!(
+            app.flow.as_ref().unwrap().session().raise_cap,
+            Some(RAISE_CAP_CENTS)
+        );
+        // First note of the order: skip a muting step if there is one.
+        while app.tuning.as_ref().unwrap().shows_mute_level() {
+            app.handle_key(KeyCode::Char(' '));
+        }
+        let tuning = app.tuning.as_ref().unwrap();
+        assert!(tuning.awaits_start_pitch());
+        let final_target = tuning.target_freq();
+        let start = final_target * 2f32.powf(-60.0 / 1200.0);
+        let center = app.current_target_freq().unwrap();
+        assert!(
+            (1200.0 * (center / start).log2()).abs() < 0.5,
+            "searched at the start"
+        );
+
+        // Space before the start pitch: refused.
+        app.handle_key(KeyCode::Char(' '));
+        assert!(app.tuning.as_ref().unwrap().awaits_start_pitch());
+
+        for _ in 0..5 {
+            app.update_pitch(start, 0.9);
+        }
+        let tuning = app.tuning.as_ref().unwrap();
+        assert!(!tuning.awaits_start_pitch());
+        let raised = 1200.0 * (tuning.target_freq() / start).log2();
+        assert!((raised - RAISE_CAP_CENTS).abs() < 0.1, "{raised}");
+        assert!((tuning.raise_remaining().unwrap() - 40.0).abs() < 0.1);
+
+        // In tune at the session target: green, and 40 c left.
+        let target = tuning.target_freq();
+        app.update_pitch(target, 0.9);
+        let index = app.flow.as_ref().unwrap().current_note_index();
+        while app.flow.as_ref().unwrap().current_note_index() == index {
+            app.update_pitch(target, 0.9);
+            app.handle_key(KeyCode::Char(' '));
+        }
+        assert_eq!(app.raise_left.len(), 1);
+        assert!((app.raise_left[0].1 - 40.0).abs() < 0.1);
     }
 
     #[test]
