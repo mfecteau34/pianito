@@ -153,7 +153,7 @@ impl TuningFile {
     }
 
     /// File name for this tuning file (`:` is not allowed everywhere).
-    fn file_name(&self) -> String {
+    pub fn file_name(&self) -> String {
         format!("{}.json", self.id.replace(':', "-"))
     }
 }

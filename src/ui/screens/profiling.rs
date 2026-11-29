@@ -145,6 +145,11 @@ impl ProfilingScreen {
         self.tolerance = tolerance;
     }
 
+    /// Where the profile is (auto)saved; its file name is its name.
+    pub fn set_profile_path(&mut self, path: std::path::PathBuf) {
+        self.profile.path = Some(path);
+    }
+
     /// Set the A4 reference frequency this profile is being measured under.
     pub fn set_a4_reference(&mut self, a4_reference: f32) {
         self.profile.set_a4_reference(a4_reference);

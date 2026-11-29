@@ -14,6 +14,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
+use crate::tuning::profile::validate_profile_name;
 use crate::tuning::stretch::StretchMode;
 use crate::tuning::tuning_file::{ProfileRef, StoredCurve, TuningSettings};
 use crate::ui::screens::files::TextField;
@@ -38,10 +39,25 @@ const STRETCH_MODES: [StretchMode; 5] = [
 /// (`None` = no profile).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileChoice {
-    /// E.g. "2026-11-27 21:40, 87/88 notes".
+    /// E.g. "Avant accord (87/88)"; starts with `name` when there is one.
     pub label: String,
+    /// The profile's name, when it can be renamed here (a profile in the
+    /// tuning file's own folder).
+    pub name: Option<String>,
+    /// New name typed with `R`, applied when the form is saved.
+    pub new_name: Option<String>,
     /// The link.
     pub reference: Option<ProfileRef>,
+}
+
+impl ProfileChoice {
+    /// The label, with the new name when one was typed.
+    fn shown(&self) -> String {
+        match (&self.name, &self.new_name) {
+            (Some(name), Some(new)) => self.label.replacen(name.as_str(), new, 1),
+            _ => self.label.clone(),
+        }
+    }
 }
 
 const FIELDS: usize = 8;
@@ -70,6 +86,8 @@ pub struct SettingsForm {
     curve: TextField,
     profiles: Vec<ProfileChoice>,
     profile: usize,
+    /// The selected profile's name being typed (`R` on the profile field).
+    renaming: Option<TextField>,
     focus: usize,
     error: Option<String>,
 }
@@ -101,6 +119,8 @@ impl SettingsForm {
                     0,
                     ProfileChoice {
                         label: format!("{} (linked)", linked.path),
+                        name: None,
+                        new_name: None,
                         reference: Some(linked.clone()),
                     },
                 );
@@ -110,6 +130,8 @@ impl SettingsForm {
             0,
             ProfileChoice {
                 label: "none".to_string(),
+                name: None,
+                new_name: None,
                 reference: None,
             },
         );
@@ -144,6 +166,7 @@ impl SettingsForm {
             ),
             profiles,
             profile,
+            renaming: None,
             focus: 0,
             error: None,
         }
@@ -176,13 +199,66 @@ impl SettingsForm {
         }
     }
 
+    /// Profiles to rename when saved: (current link, new name).
+    pub fn renames(&self) -> Vec<(ProfileRef, String)> {
+        self.profiles
+            .iter()
+            .filter_map(|p| match (&p.reference, &p.new_name) {
+                (Some(r), Some(new)) if p.name.as_ref() != Some(new) => {
+                    Some((r.clone(), new.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Take the name being typed: checked, and not another profile's.
+    fn commit_rename(&mut self) -> Result<(), String> {
+        let Some(field) = &self.renaming else {
+            return Ok(());
+        };
+        let name = validate_profile_name(field.text())?;
+        let taken = self.profiles.iter().enumerate().any(|(i, p)| {
+            i != self.profile
+                && (p.new_name.as_ref() == Some(&name)
+                    || (p.new_name.is_none() && p.name.as_ref() == Some(&name)))
+        });
+        if taken {
+            return Err(format!("A profile named \"{}\" already exists", name));
+        }
+        self.profiles[self.profile].new_name = Some(name);
+        self.renaming = None;
+        Ok(())
+    }
+
     /// Feed a key. `Some(Ok(settings))` when saved, `Some(Err(()))` when
     /// cancelled, `None` while editing.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Result<TuningSettings, ()>> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S')))
-            || key.code == KeyCode::F(2)
-        {
+        let save = (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S')))
+            || key.code == KeyCode::F(2);
+        if self.renaming.is_some() && !save {
+            match key.code {
+                KeyCode::Enter => {
+                    if let Err(e) = self.commit_rename() {
+                        self.error = Some(e);
+                    }
+                }
+                KeyCode::Esc => self.renaming = None,
+                _ => {
+                    self.error = None;
+                    if let Some(field) = &mut self.renaming {
+                        field.handle(&key);
+                    }
+                }
+            }
+            return None;
+        }
+        if save {
+            if let Err(e) = self.commit_rename() {
+                self.error = Some(e);
+                return None;
+            }
             return match self.validate() {
                 Ok(settings) => Some(Ok(settings)),
                 Err(e) => {
@@ -206,6 +282,19 @@ impl SettingsForm {
                     match key.code {
                         KeyCode::Left => self.cycle(false),
                         KeyCode::Right | KeyCode::Char(' ') => self.cycle(true),
+                        KeyCode::Char('r') | KeyCode::Char('R') if self.focus == PROFILE => {
+                            let choice = &self.profiles[self.profile];
+                            match choice.new_name.as_ref().or(choice.name.as_ref()) {
+                                Some(name) => self.renaming = Some(TextField::new(name, false)),
+                                None if choice.reference.is_some() => {
+                                    self.error = Some(
+                                        "Only this tuning file's own profiles can be renamed"
+                                            .to_string(),
+                                    )
+                                }
+                                None => {}
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -277,7 +366,8 @@ impl SettingsForm {
             BEEP => "Beep once when a string enters the in-tune zone.",
             MODE => "Mode preselected in the menu.",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
-            _ => "The piano's profile: register, wide and profile fit their curve from it.",
+            _ if self.renaming.is_some() => "New name, at most 28 characters. [Enter] OK  [Esc] Cancel (renamed when saved).",
+            _ => "The piano's profile: register, wide and profile fit their curve from it. [R] Rename.",
         }
     }
 }
@@ -351,7 +441,11 @@ impl Widget for &SettingsForm {
                 }),
             ),
             ("Target curve file", Some(&self.curve), String::new()),
-            ("Profile", None, choice(&self.profiles[self.profile].label)),
+            (
+                "Profile",
+                self.renaming.as_ref(),
+                choice(&self.profiles[self.profile].shown()),
+            ),
         ];
         for (i, (label, field, text)) in rows.iter().enumerate() {
             let y = inner.y + 1 + i as u16;
@@ -550,6 +644,8 @@ mod tests {
         };
         let choices = vec![ProfileChoice {
             label: "2026-11-27, 87/88 notes".into(),
+            name: None,
+            new_name: None,
             reference: Some(p.clone()),
         }];
         let mut form = SettingsForm::new("P", &settings(), choices);
@@ -557,6 +653,83 @@ mod tests {
         assert_eq!(form.focus, PROFILE);
         form.handle_key(key(KeyCode::Right));
         assert_eq!(form.handle_key(save()).unwrap().unwrap().profile, Some(p));
+    }
+
+    fn named(name: &str, id: &str) -> ProfileChoice {
+        ProfileChoice {
+            label: format!("{} (88/88)", name),
+            name: Some(name.into()),
+            new_name: None,
+            reference: Some(ProfileRef {
+                path: format!("/p/{}.json", name),
+                id: id.into(),
+            }),
+        }
+    }
+
+    fn to_profile_field(form: &mut SettingsForm, choice: usize) {
+        form.handle_key(key(KeyCode::Up)); // wraps from A4 to Profile
+        for _ in 0..choice {
+            form.handle_key(key(KeyCode::Right));
+        }
+    }
+
+    #[test]
+    fn test_rename_profile_is_returned_on_save() {
+        let mut form = SettingsForm::new(
+            "P",
+            &settings(),
+            vec![named("Avant", "a"), named("Après", "b")],
+        );
+        to_profile_field(&mut form, 1);
+        form.handle_key(key(KeyCode::Char('r')));
+        for _ in 0..10 {
+            form.handle_key(key(KeyCode::Backspace));
+        }
+        for c in "Après".chars() {
+            form.handle_key(key(KeyCode::Char(c)));
+        }
+        form.handle_key(key(KeyCode::Enter));
+        assert!(form
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("already exists")));
+        for c in " 2".chars() {
+            form.handle_key(key(KeyCode::Char(c)));
+        }
+        form.handle_key(key(KeyCode::Enter));
+        assert!(form.renaming.is_none());
+        assert_eq!(form.profiles[1].shown(), "Après 2 (88/88)");
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert_eq!(saved.profile.unwrap().id, "a");
+        assert_eq!(
+            form.renames(),
+            vec![(
+                form.profiles[1].reference.clone().unwrap(),
+                "Après 2".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_rename_esc_cancels_and_outside_profiles_refuse() {
+        let mut outside = named("x", "o");
+        outside.name = None;
+        let mut form = SettingsForm::new("P", &settings(), vec![named("Avant", "a"), outside]);
+        to_profile_field(&mut form, 1);
+        form.handle_key(key(KeyCode::Char('r')));
+        form.handle_key(key(KeyCode::Char('z')));
+        form.handle_key(key(KeyCode::Esc));
+        assert!(form.renaming.is_none());
+        assert!(form.renames().is_empty());
+        assert_eq!(form.focus, PROFILE, "Esc only left the rename");
+        form.handle_key(key(KeyCode::Right));
+        form.handle_key(key(KeyCode::Char('r')));
+        assert!(form.renaming.is_none());
+        assert!(form
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("own profiles")));
     }
 
     #[test]

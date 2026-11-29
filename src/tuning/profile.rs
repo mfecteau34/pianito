@@ -105,6 +105,38 @@ pub struct PianoProfile {
     /// profiles saved before this field existed: see [`Self::is_partial`].
     #[serde(default)]
     pub finished: Option<bool>,
+    /// The file this profile was loaded from, or will be saved to. Not
+    /// stored: a profile's name is its file name (see [`Self::name`]).
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
+}
+
+/// Longest profile name, in characters: longer ones don't fit the
+/// settings screen's profile field at 80 columns.
+pub const PROFILE_NAME_MAX: usize = 28;
+
+/// Check a profile name (its file name, without `.json`): trimmed, not
+/// empty, at most [`PROFILE_NAME_MAX`] characters, and usable as a file
+/// name. Returns the trimmed name.
+pub fn validate_profile_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The profile name can't be empty".to_string());
+    }
+    if name.chars().count() > PROFILE_NAME_MAX {
+        return Err(format!(
+            "The profile name is limited to {} characters",
+            PROFILE_NAME_MAX
+        ));
+    }
+    if name.starts_with('.')
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err("The profile name can't contain / or \\, nor start with a dot".to_string());
+    }
+    Ok(name.to_string())
 }
 
 impl PianoProfile {
@@ -118,7 +150,51 @@ impl PianoProfile {
             notes: vec![None; NOTE_COUNT],
             created_at: now,
             finished: Some(false),
+            path: None,
         }
+    }
+
+    /// Default name: the local creation time, e.g. "2026-11-28 18h45".
+    pub fn default_name(&self) -> String {
+        self.created_at
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %Hh%M")
+            .to_string()
+    }
+
+    /// The profile's name: its file name without `.json`, when it has one.
+    pub fn name(&self) -> Option<String> {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+    }
+
+    /// A free path for `name` in `dir`: `dir/name.json`, or with " (2)",
+    /// " (3)"... appended while that file exists.
+    pub fn free_path(dir: &Path, name: &str) -> PathBuf {
+        let mut path = dir.join(format!("{}.json", name));
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{} ({}).json", name, n));
+            n += 1;
+        }
+        path
+    }
+
+    /// Folder of the profiles made for the tuning file stored as
+    /// `tuning_file_name` (its file name in the tuning-files folder).
+    pub fn dir_for_tuning_file(tuning_file_name: &str) -> Option<PathBuf> {
+        Self::profiles_dir().map(|root| Self::dir_for_tuning_file_in(&root, tuning_file_name))
+    }
+
+    /// [`Self::dir_for_tuning_file`] under `root` instead of the profiles
+    /// folder.
+    pub fn dir_for_tuning_file_in(root: &Path, tuning_file_name: &str) -> PathBuf {
+        let stem = tuning_file_name
+            .strip_suffix(".json")
+            .unwrap_or(tuning_file_name);
+        root.join(stem)
     }
 
     /// Mark the profiling as having reached C8.
@@ -274,6 +350,9 @@ impl PianoProfile {
     }
 
     fn profile_path(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.path {
+            return Some(path.clone());
+        }
         Self::profiles_dir().map(|dir| {
             let safe_id = self.id.replace(':', "-");
             dir.join(format!("{}.json", safe_id))
@@ -306,40 +385,48 @@ impl PianoProfile {
 
     /// Load a profile from a file path.
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        let content = fs::read_to_string(path)?;
+        let content = fs::read_to_string(path.as_ref())?;
         let mut profile: PianoProfile = serde_json::from_str(&content)?;
+        profile.path = Some(path.as_ref().to_path_buf());
         // NOTE: hand-edited or truncated files may not have exactly 88 slots;
         // normalize so indexed consumers can rely on NOTE_COUNT entries.
         profile.notes.resize(NOTE_COUNT, None);
         Ok(profile)
     }
 
-    /// List all saved profiles, most recent first.
+    /// List all saved profiles, most recent first: the profiles folder
+    /// and the tuning files' folders in it.
     pub fn list_all() -> anyhow::Result<Vec<PianoProfile>> {
-        let profiles_dir = match Self::profiles_dir() {
-            Some(dir) => dir,
-            None => return Ok(Vec::new()),
+        let Some(dir) = Self::profiles_dir() else {
+            return Ok(Vec::new());
         };
+        let mut profiles = Self::list_in(&dir)?;
+        if dir.exists() {
+            for entry in fs::read_dir(&dir)?.flatten() {
+                if entry.path().is_dir() {
+                    profiles.extend(Self::list_in(&entry.path())?);
+                }
+            }
+        }
+        profiles.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        Ok(profiles)
+    }
 
-        if !profiles_dir.exists() {
+    /// The profiles in `dir` (not its subfolders), most recent first.
+    pub fn list_in(dir: &Path) -> anyhow::Result<Vec<PianoProfile>> {
+        if !dir.exists() {
             return Ok(Vec::new());
         }
-
         let mut profiles: Vec<PianoProfile> = Vec::new();
-
-        for entry in fs::read_dir(&profiles_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "json") {
                 if let Ok(profile) = Self::load(&path) {
                     profiles.push(profile);
                 }
             }
         }
-
         profiles.sort_by_key(|p| std::cmp::Reverse(p.created_at));
-
         Ok(profiles)
     }
 
@@ -763,5 +850,36 @@ mod tests {
         value.as_object_mut().unwrap().remove("finished");
         let restored: PianoProfile = serde_json::from_value(value).unwrap();
         assert_eq!(restored.finished, None);
+    }
+
+    #[test]
+    fn test_profile_names() {
+        assert_eq!(
+            validate_profile_name("  Avant accord "),
+            Ok("Avant accord".into())
+        );
+        assert!(validate_profile_name("").is_err());
+        assert!(validate_profile_name("a/b").is_err());
+        assert!(validate_profile_name(".hidden").is_err());
+        assert!(validate_profile_name(&"x".repeat(PROFILE_NAME_MAX)).is_ok());
+        assert!(validate_profile_name(&"x".repeat(PROFILE_NAME_MAX + 1)).is_err());
+        assert!(PianoProfile::new().default_name().chars().count() <= PROFILE_NAME_MAX);
+    }
+
+    #[test]
+    fn test_name_is_the_file_name_and_listing_reads_one_folder() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let mut profile = PianoProfile::new();
+        profile.path = Some(PianoProfile::free_path(temp_dir.path(), "Willis"));
+        profile.save().unwrap();
+        assert_eq!(profile.name().as_deref(), Some("Willis"));
+        let second = PianoProfile::free_path(temp_dir.path(), "Willis");
+        assert_eq!(second.file_name().unwrap(), "Willis (2).json");
+
+        let sub = temp_dir.path().join("other");
+        PianoProfile::new().save_to(sub.join("x.json")).unwrap();
+        let listed = PianoProfile::list_in(temp_dir.path()).unwrap();
+        assert_eq!(listed.len(), 1, "subfolders are other tuning files'");
+        assert_eq!(listed[0].name().as_deref(), Some("Willis"));
     }
 }

@@ -66,6 +66,9 @@ pub struct App {
     profiling: Option<ProfilingScreen>,
     /// The A4 recommendation shown after profiling.
     a4_advice: Option<A4AdviceScreen>,
+    /// Profiles folder in place of the user's (tests).
+    #[cfg(test)]
+    profiles_root: Option<std::path::PathBuf>,
     /// Piano profile (from profiling mode).
     profile: Option<PianoProfile>,
     /// Tuning screen (created when tuning starts).
@@ -189,6 +192,8 @@ impl App {
             calibration: CalibrationScreen::new(),
             profiling: None,
             a4_advice: None,
+            #[cfg(test)]
+            profiles_root: None,
             profile: None,
             tuning: None,
             complete: None,
@@ -464,7 +469,8 @@ impl App {
             FilesAction::None => {}
             FilesAction::Quit => self.quit(),
             FilesAction::EditSettings(index) => {
-                let choices = self.profile_choices();
+                let file = self.files.entries().get(index).map(|e| e.file.clone());
+                let choices = self.profile_choices(file.as_ref());
                 self.files.start_settings(index, choices);
             }
             FilesAction::SettingsCancelled => {
@@ -474,10 +480,34 @@ impl App {
                     }
                 }
             }
-            FilesAction::SaveSettings { index, settings } => {
+            FilesAction::SaveSettings {
+                index,
+                mut settings,
+                renames,
+            } => {
                 let Some(mut file) = self.files.entries().get(index).map(|e| e.file.clone()) else {
                     return;
                 };
+                for (reference, name) in renames {
+                    let old = std::path::PathBuf::from(&reference.path);
+                    match Self::rename_profile_file(&old, &name) {
+                        Ok(new) => {
+                            if let Some(link) = &mut settings.profile {
+                                if link.path == reference.path {
+                                    link.path = new.display().to_string();
+                                }
+                            }
+                            self.profile_moved(&old, &new);
+                        }
+                        Err(e) => self.status.upsert(
+                            StatusId::SaveError,
+                            e,
+                            Severity::Warning,
+                            Some(Duration::from_secs(10)),
+                            Instant::now(),
+                        ),
+                    }
+                }
                 file.settings = settings;
                 file.modified_at = chrono::Utc::now();
                 if let Some(store) = &self.store {
@@ -706,27 +736,54 @@ impl App {
     }
 
     /// Saved profiles the settings form can link, newest first.
-    fn profile_choices(&self) -> Vec<crate::ui::screens::file_settings::ProfileChoice> {
-        #[cfg(test)]
-        let profiles: Vec<PianoProfile> = Vec::new();
-        #[cfg(not(test))]
-        let profiles = PianoProfile::list_all().unwrap_or_default();
+    fn profile_choices(
+        &self,
+        file: Option<&TuningFile>,
+    ) -> Vec<crate::ui::screens::file_settings::ProfileChoice> {
+        use crate::ui::screens::file_settings::ProfileChoice;
+        // Only this tuning file's own profiles (its folder), plus the one
+        // it links to if that lives elsewhere (made before the folders, or
+        // given with --profile). Another file's profile must be copied in
+        // by hand (see the documentation).
+        let folder = self
+            .profiles_root()
+            .zip(file)
+            .map(|(root, f)| PianoProfile::dir_for_tuning_file_in(&root, &f.file_name()));
+        let mut profiles: Vec<PianoProfile> = folder
+            .as_ref()
+            .and_then(|d| PianoProfile::list_in(d).ok())
+            .unwrap_or_default();
+        if let Some(link) = file.and_then(|f| f.settings.profile.as_ref()) {
+            if !profiles.iter().any(|p| p.id == link.id) {
+                if let Ok(linked) = link.load() {
+                    profiles.push(linked);
+                }
+            }
+        }
         profiles
             .into_iter()
             .filter_map(|p| {
                 let path = p.saved_path()?;
                 let measured = p.notes.iter().filter(|n| n.is_some()).count();
-                Some(crate::ui::screens::file_settings::ProfileChoice {
+                let inside = folder
+                    .as_ref()
+                    .is_some_and(|d| path.parent() == Some(d.as_path()));
+                let name = if inside {
+                    p.name().unwrap_or_else(|| p.default_name())
+                } else {
+                    format!("{} (elsewhere)", p.default_name())
+                };
+                Some(ProfileChoice {
                     label: format!(
-                        "{}, {}{}/88 notes",
-                        p.created_at
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M"),
+                        "{} ({}{}/88)",
+                        name,
                         // Stopped before C8 (Esc, quit): easy to pick by
                         // mistake otherwise.
                         if p.is_partial() { "partial, " } else { "" },
                         measured
                     ),
+                    name: inside.then_some(name),
+                    new_name: None,
                     reference: Some(ProfileRef {
                         path: path.display().to_string(),
                         id: p.id.clone(),
@@ -1377,6 +1434,12 @@ impl App {
         // don't exist yet: show the readings only, not the Railsback
         // stand-in (which the detection still aims at, out of sight).
         profiling.set_show_target(!self.targets_wait_for_profile());
+        // Saved (and autosaved) in the open tuning file's folder, under its
+        // default name; the name can be changed at the end.
+        if let Some(dir) = self.profiles_folder() {
+            let name = profiling.profile().default_name();
+            profiling.set_profile_path(PianoProfile::free_path(&dir, &name));
+        }
         self.profiling = Some(profiling);
         self.state = AppState::Profiling;
         self.sync_profiling_target();
@@ -1495,11 +1558,17 @@ impl App {
                 "A4 kept at {:.1} Hz. Worst Notes First tunes from the new profile",
                 self.configured_a4
             ),
-            A4AdviceAction::Use(a4) => {
+            A4AdviceAction::Use { a4, name } => {
+                if let Err(e) = self.rename_loaded_profile(&name) {
+                    if let Some(screen) = &mut self.a4_advice {
+                        screen.set_error(e);
+                    }
+                    return;
+                }
                 self.set_configured_a4(a4);
                 format!(
-                    "A4 set to {:.1} Hz. Worst Notes First tunes from the new profile",
-                    a4
+                    "A4 set to {:.1} Hz, profile \"{}\". Worst Notes First tunes from it",
+                    a4, name
                 )
             }
         };
@@ -1513,6 +1582,97 @@ impl App {
             Some(Duration::from_secs(10)),
             Instant::now(),
         );
+    }
+
+    /// Folder for the profiles of the open tuning file (the profiles
+    /// folder itself without one).
+    fn profiles_folder(&self) -> Option<std::path::PathBuf> {
+        let root = self.profiles_root()?;
+        Some(match &self.current_file {
+            Some(file) => PianoProfile::dir_for_tuning_file_in(&root, &file.file_name()),
+            None => root,
+        })
+    }
+
+    /// The profiles folder (in tests: only the one a test sets, never the
+    /// user's).
+    fn profiles_root(&self) -> Option<std::path::PathBuf> {
+        #[cfg(test)]
+        {
+            self.profiles_root.clone()
+        }
+        #[cfg(not(test))]
+        {
+            PianoProfile::profiles_dir()
+        }
+    }
+
+    /// Rename the profile file at `old` to `name` (same folder). Returns
+    /// the new path. Fails, changing nothing, if that name is taken.
+    fn rename_profile_file(
+        old: &std::path::Path,
+        name: &str,
+    ) -> Result<std::path::PathBuf, String> {
+        let name = crate::tuning::profile::validate_profile_name(name)?;
+        let dir = old.parent().ok_or("profile without a folder")?;
+        let new = dir.join(format!("{}.json", name));
+        if new == old {
+            return Ok(new);
+        }
+        if new.exists() {
+            return Err(format!("A profile named \"{}\" already exists", name));
+        }
+        if old.exists() {
+            std::fs::rename(old, &new).map_err(|e| format!("Can't rename the profile: {}", e))?;
+        } else if !cfg!(test) {
+            // (Tests don't write the profiles they make.)
+            return Err(format!(
+                "Can't rename the profile: {} not found",
+                old.display()
+            ));
+        }
+        Ok(new)
+    }
+
+    /// After a profile file moved from `old` to `new`: every reference to
+    /// it (loaded profile, open tuning file's link) follows.
+    fn profile_moved(&mut self, old: &std::path::Path, new: &std::path::Path) {
+        for profile in [&mut self.profile, &mut self.cli_profile]
+            .into_iter()
+            .flatten()
+        {
+            if profile.path.as_deref() == Some(old) {
+                profile.path = Some(new.to_path_buf());
+            }
+        }
+        if self.profile_path.as_deref() == Some(old) {
+            self.profile_path = Some(new.to_path_buf());
+        }
+        let old_text = old.display().to_string();
+        let mut changed = false;
+        if let Some(file) = &mut self.current_file {
+            if let Some(link) = &mut file.settings.profile {
+                if link.path == old_text {
+                    link.path = new.display().to_string();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_current_file();
+        }
+    }
+
+    /// Rename the loaded profile (the one just made) to `name`.
+    fn rename_loaded_profile(&mut self, name: &str) -> Result<(), String> {
+        let Some(old) = self.profile.as_ref().and_then(|p| p.path.clone()) else {
+            return Ok(());
+        };
+        let new = Self::rename_profile_file(&old, name)?;
+        if new != old {
+            self.profile_moved(&old, &new);
+        }
+        Ok(())
     }
 
     /// Use `a4` from now on, and save it in the open tuning file.
@@ -1650,7 +1810,8 @@ impl App {
                 let advice = PitchAdvice::new(profile, self.configured_a4, |midi| {
                     self.target_for_midi(midi)
                 });
-                self.a4_advice = Some(A4AdviceScreen::new(advice, measured));
+                let name = profile.name().unwrap_or_else(|| profile.default_name());
+                self.a4_advice = Some(A4AdviceScreen::new(advice, measured, &name));
                 self.state = AppState::A4Advice;
             }
             match save_error {
@@ -2175,6 +2336,13 @@ impl App {
 
         vec![
             ("Tuning file", "start screen", tuning_file),
+            (
+                "Profiles folder",
+                "data folder",
+                self.profiles_folder()
+                    .map(|d| short_path(&d))
+                    .unwrap_or_else(|| "unknown".to_string()),
+            ),
             ("A4 reference", "--a4", a4),
             (
                 "Tolerance",
@@ -4035,6 +4203,111 @@ mod tuning_file_tests {
         );
     }
 
+    /// A profile saved as `name` in `file`'s folder under `root`.
+    fn saved_profile(root: &std::path::Path, file: &TuningFile, name: &str) -> PianoProfile {
+        let mut profile = PianoProfile::new();
+        profile.record_note(69, 440.0, 0.0);
+        let dir = PianoProfile::dir_for_tuning_file_in(root, &file.file_name());
+        profile.path = Some(dir.join(format!("{}.json", name)));
+        profile.save().unwrap();
+        profile
+    }
+
+    #[test]
+    fn test_settings_offer_only_the_files_own_profiles() {
+        let dir = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let a = TuningFile::new("A", "", base());
+        let b = TuningFile::new("B", "", base());
+        store.save(&a).unwrap();
+        store.save(&b).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.profiles_root = Some(root.path().to_path_buf());
+        saved_profile(root.path(), &a, "Avant accord");
+
+        let for_a = app.profile_choices(Some(&a));
+        assert_eq!(for_a.len(), 1);
+        assert_eq!(for_a[0].name.as_deref(), Some("Avant accord"));
+        assert_eq!(for_a[0].label, "Avant accord (partial, 1/88)");
+        assert!(
+            app.profile_choices(Some(&b)).is_empty(),
+            "A's profile is not B's"
+        );
+    }
+
+    #[test]
+    fn test_profile_renamed_from_the_settings_follows_the_link() {
+        let dir = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut file = TuningFile::new("A", "", base());
+        store.save(&file).unwrap();
+        let profile = saved_profile(root.path(), &file, "Avant");
+        let old = profile.path.clone().unwrap();
+        let link = ProfileRef {
+            path: old.display().to_string(),
+            id: profile.id.clone(),
+        };
+        file.settings.profile = Some(link.clone());
+        store.save(&file).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.profiles_root = Some(root.path().to_path_buf());
+
+        app.do_files_action(FilesAction::SaveSettings {
+            index: 0,
+            settings: file.settings.clone(),
+            renames: vec![(link, "Après".into())],
+        });
+        let new = old.with_file_name("Après.json");
+        assert!(new.exists() && !old.exists());
+        let saved = &TuningFileStore::at(dir.path()).list().0[0];
+        assert_eq!(
+            saved.settings.profile.as_ref().map(|p| p.path.clone()),
+            Some(new.display().to_string())
+        );
+    }
+
+    #[test]
+    fn test_profile_named_at_the_end_of_profiling() {
+        let dir = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.profiles_root = Some(root.path().to_path_buf());
+        create(&mut app, "A", "");
+        app.start_profiling();
+        let path = app
+            .profiling
+            .as_ref()
+            .unwrap()
+            .profile()
+            .path
+            .clone()
+            .unwrap();
+        let file = app.current_file.clone().unwrap();
+        assert_eq!(
+            path.parent().unwrap(),
+            PianoProfile::dir_for_tuning_file_in(root.path(), &file.file_name()),
+            "saved in the tuning file's folder"
+        );
+        app.finish_profiling();
+        assert_eq!(app.state(), AppState::A4Advice);
+        app.handle_key_event(key(KeyCode::Down)); // to the name
+        for _ in 0..30 {
+            app.handle_key_event(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "Avant accord");
+        save_key(&mut app);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        let named = path.with_file_name("Avant accord.json");
+        assert_eq!(app.profile.as_ref().unwrap().path.as_ref(), Some(&named));
+        let saved = &TuningFileStore::at(dir.path()).list().0[0];
+        assert_eq!(
+            saved.settings.profile.as_ref().map(|p| p.path.clone()),
+            Some(named.display().to_string())
+        );
+    }
+
     #[test]
     fn test_finished_profile_is_marked_finished() {
         let mut app = App::new();
@@ -4098,7 +4371,7 @@ mod tuning_file_tests {
         app.reset();
         let profile = app.profile.clone().unwrap();
         let advice = PitchAdvice::new(&profile, 440.0, |m| app.target_for_midi(m));
-        app.a4_advice = Some(A4AdviceScreen::new(advice, 88));
+        app.a4_advice = Some(A4AdviceScreen::new(advice, 88, "2026-11-28 18h45"));
         app.state = AppState::A4Advice;
         // 'o' and '?' are text here, not the overlays.
         app.handle_key_event(key(KeyCode::Char('o')));

@@ -224,7 +224,15 @@ changes nothing) and a link to the piano's profile.
   config file and the options given. To switch something off again:
   `--no-beep`, `--no-quick`, `--no-target-curve`, `--no-profile`.
 - A profile made with Profile Piano is linked to the open file
-  automatically, and Worst Notes First tunes from it. A linked profile that can't be found is reported; with
+  automatically, and Worst Notes First tunes from it.
+- Each tuning file keeps its profiles in its own folder,
+  `profiles/<tuning file id>/` (shown in the `O` window as "Profiles
+  folder"); a profile's name is its file name. At the end of a profiling
+  the name can be changed (default: the date and time, at most 28
+  characters); in the settings screen, `R` on the Profile field renames
+  the profile (applied on save). The Profile field only offers the file's
+  own profiles (and the linked one if it lives elsewhere): to use another
+  tuning file's profile, copy its JSON into this file's folder. A linked profile that can't be found is reported; with
   `--stretch profile`, `register` or `wide`, tuning is then refused.
 - Deleting a tuning file keeps its profiles and sessions.
 - `--resume` opens the most recently used tuning file (or the one named

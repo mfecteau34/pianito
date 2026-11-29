@@ -1,8 +1,10 @@
-//! After profiling: the recommended A4, shown as a setting to confirm.
+//! After profiling: the recommended A4 and the profile's name, shown as
+//! settings to confirm.
 //!
-//! The field starts at the recommendation; `Ctrl+S` (or `F2`) uses the
-//! value typed, `Esc` keeps the current A4. While typing, the impact of the
-//! value (how many strings go up, and by how much) is recomputed.
+//! The A4 field starts at the recommendation, the name at the default one;
+//! `Ctrl+S` (or `F2`) uses both as typed, `Esc` keeps the current A4 and
+//! the default name. While typing, the impact of the A4 value (how many
+//! strings go up, and by how much) is recomputed.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -14,6 +16,7 @@ use ratatui::{
 };
 
 use crate::tuning::pitch_advice::{note_name, PitchAdvice, PITCH_RAISE_CENTS};
+use crate::tuning::profile::{validate_profile_name, PROFILE_NAME_MAX};
 use crate::ui::screens::file_settings::A4_RANGE;
 use crate::ui::screens::files::TextField;
 use crate::ui::theme::Theme;
@@ -23,9 +26,14 @@ use crate::ui::theme::Theme;
 pub enum A4AdviceAction {
     /// Still editing.
     None,
-    /// Use this A4.
-    Use(f32),
-    /// Keep the current A4.
+    /// Use this A4 and name the profile `name`.
+    Use {
+        /// The A4.
+        a4: f32,
+        /// The profile's name.
+        name: String,
+    },
+    /// Keep the current A4 and the default name.
     Keep,
 }
 
@@ -34,6 +42,10 @@ pub struct A4AdviceScreen {
     advice: PitchAdvice,
     recommended: Option<f32>,
     field: TextField,
+    /// The profile's name.
+    name: TextField,
+    /// Focus on the name (else on the A4).
+    name_focused: bool,
     /// Notes measured in the profile.
     measured: usize,
     error: Option<String>,
@@ -42,11 +54,14 @@ pub struct A4AdviceScreen {
 impl A4AdviceScreen {
     /// Screen for `advice`, the field set to the recommendation (or to the
     /// current A4 when there is none). `measured`: notes in the profile.
-    pub fn new(advice: PitchAdvice, measured: usize) -> Self {
+    /// `name`: the profile's default name.
+    pub fn new(advice: PitchAdvice, measured: usize, name: &str) -> Self {
         let recommended = advice.recommended_a4();
         let start = recommended.unwrap_or(advice.reference_a4());
         Self {
             field: TextField::new(&format_a4(start), false),
+            name: TextField::new(name, false),
+            name_focused: false,
             advice,
             recommended,
             measured,
@@ -57,6 +72,12 @@ impl A4AdviceScreen {
     /// The recommendation, if the profile allowed one.
     pub fn recommended(&self) -> Option<f32> {
         self.recommended
+    }
+
+    /// Show `error` (e.g. a name already taken) and stay.
+    pub fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+        self.name_focused = true;
     }
 
     /// The value typed, if it is a valid A4.
@@ -78,22 +99,72 @@ impl A4AdviceScreen {
         if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S')))
             || key.code == KeyCode::F(2)
         {
-            return match self.value() {
-                Ok(v) => A4AdviceAction::Use(v),
-                Err(e) => {
+            let checked = self.value().map_err(|e| (e, false)).and_then(|a4| {
+                validate_profile_name(self.name.text())
+                    .map(|name| (a4, name))
+                    .map_err(|e| (e, true))
+            });
+            return match checked {
+                Ok((a4, name)) => A4AdviceAction::Use { a4, name },
+                Err((e, on_name)) => {
                     self.error = Some(e);
+                    self.name_focused = on_name;
                     A4AdviceAction::None
                 }
             };
         }
-        if key.code == KeyCode::Esc {
-            return A4AdviceAction::Keep;
+        match key.code {
+            KeyCode::Esc => return A4AdviceAction::Keep,
+            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab | KeyCode::Enter => {
+                self.name_focused = !self.name_focused;
+                return A4AdviceAction::None;
+            }
+            _ => {}
         }
-        if self.field.handle(&key) {
+        let field = if self.name_focused {
+            &mut self.name
+        } else {
+            &mut self.field
+        };
+        if field.handle(&key) {
             self.error = None;
         }
         A4AdviceAction::None
     }
+}
+
+/// A labelled one-line field; the focused one shows its cursor reversed.
+fn field_line(label: &str, field: &TextField, focused: bool, note: &str) -> Line<'static> {
+    let label = if focused {
+        Span::styled(
+            format!("▶ {}  ", label),
+            Theme::selected().add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(format!("  {}  ", label), Theme::accent())
+    };
+    let chars: Vec<char> = field.text().chars().collect();
+    if !focused {
+        return Line::from(vec![
+            label,
+            Span::raw(field.text().to_string()),
+            Span::styled(note.to_string(), Theme::muted()),
+        ]);
+    }
+    let cursor = field.cursor().min(chars.len());
+    let before: String = chars[..cursor].iter().collect();
+    let at: String = chars
+        .get(cursor)
+        .map(|c| c.to_string())
+        .unwrap_or(" ".into());
+    let after: String = chars.iter().skip(cursor + 1).collect();
+    Line::from(vec![
+        label,
+        Span::raw(before),
+        Span::styled(at, Theme::selected().add_modifier(Modifier::REVERSED)),
+        Span::raw(after),
+        Span::styled(note.to_string(), Theme::muted()),
+    ])
 }
 
 /// `439.1`, or `440` for a whole number.
@@ -115,7 +186,7 @@ impl Widget for &A4AdviceScreen {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(" Recommended A4 ")
+            .title(" Profile saved: A4 and name ")
             .title_style(Theme::title());
         let inner = block.inner(area);
         block.render(area, buf);
@@ -163,24 +234,18 @@ impl Widget for &A4AdviceScreen {
         }
         lines.push(Line::from(""));
 
-        // The field, its cursor drawn reversed.
-        let chars: Vec<char> = self.field.text().chars().collect();
-        let cursor = self.field.cursor().min(chars.len());
-        let before: String = chars[..cursor].iter().collect();
-        let at: String = chars
-            .get(cursor)
-            .map(|c| c.to_string())
-            .unwrap_or(" ".into());
-        let after: String = chars.iter().skip(cursor + 1).collect();
-        lines.push(Line::from(vec![
-            Span::styled(
-                "▶ A4 reference (Hz)  ",
-                Theme::selected().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(before),
-            Span::styled(at, Theme::selected().add_modifier(Modifier::REVERSED)),
-            Span::raw(after),
-        ]));
+        lines.push(field_line(
+            "A4 reference (Hz)",
+            &self.field,
+            !self.name_focused,
+            "",
+        ));
+        lines.push(field_line(
+            "Profile name     ",
+            &self.name,
+            self.name_focused,
+            &format!("  (max {} characters)", PROFILE_NAME_MAX),
+        ));
         lines.push(Line::from(""));
 
         match self.value() {
@@ -220,7 +285,7 @@ impl Widget for &A4AdviceScreen {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             format!(
-                "[Ctrl+S] Use this A4 (saved in the tuning file)  [Esc] Keep A4 = {} Hz",
+                "[↑/↓] Field  [Ctrl+S] Use these values  [Esc] Keep A4 = {} Hz",
                 reference
             ),
             Theme::accent(),
@@ -252,7 +317,11 @@ mod tests {
         for midi in 21..=108u8 {
             profile.record_note(midi, et(midi) * 2f32.powf(cents / 1200.0), cents);
         }
-        A4AdviceScreen::new(PitchAdvice::new(&profile, 440.0, et), 88)
+        A4AdviceScreen::new(
+            PitchAdvice::new(&profile, 440.0, et),
+            88,
+            "2026-11-28 18h45",
+        )
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -282,7 +351,38 @@ mod tests {
     fn test_field_starts_at_the_recommendation_and_ctrl_s_uses_it() {
         let mut screen = screen(-10.0);
         assert_eq!(screen.recommended(), Some(437.4));
-        assert_eq!(screen.handle_key(save()), A4AdviceAction::Use(437.4));
+        assert_eq!(
+            screen.handle_key(save()),
+            A4AdviceAction::Use {
+                a4: 437.4,
+                name: "2026-11-28 18h45".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_name_can_be_changed_and_is_checked() {
+        let mut screen = screen(0.0);
+        screen.handle_key(key(KeyCode::Down));
+        for _ in 0..20 {
+            screen.handle_key(key(KeyCode::Backspace));
+        }
+        assert_eq!(screen.handle_key(save()), A4AdviceAction::None, "empty");
+        for c in "Avant accord".chars() {
+            screen.handle_key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(
+            screen.handle_key(save()),
+            A4AdviceAction::Use {
+                a4: 440.0,
+                name: "Avant accord".into()
+            }
+        );
+        for _ in 0..PROFILE_NAME_MAX {
+            screen.handle_key(key(KeyCode::Char('x')));
+        }
+        assert_eq!(screen.handle_key(save()), A4AdviceAction::None, "too long");
+        assert!(render(&screen).contains("limited to"));
     }
 
     #[test]
@@ -294,7 +394,10 @@ mod tests {
         for c in "440".chars() {
             screen.handle_key(key(KeyCode::Char(c)));
         }
-        assert_eq!(screen.handle_key(save()), A4AdviceAction::Use(440.0));
+        assert!(matches!(
+            screen.handle_key(save()),
+            A4AdviceAction::Use { a4, .. } if a4 == 440.0
+        ));
         assert_eq!(screen.handle_key(key(KeyCode::Esc)), A4AdviceAction::Keep);
     }
 
