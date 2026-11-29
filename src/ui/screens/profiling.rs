@@ -68,6 +68,22 @@ pub struct ProfilingScreen {
     /// The current note's latest readings (Hz), for the stability shown
     /// when the target is hidden.
     recent_freqs: Vec<f32>,
+    /// Pitch check before the 88 keys: index into [`PITCH_CHECK_MIDI`] of
+    /// the reference note being read, `None` once done (or never started).
+    pitch_check: Option<usize>,
+    /// The reference notes' offsets from their targets: (MIDI, cents).
+    check_offsets: Vec<(u8, f32)>,
+}
+
+/// Pitch-check notes, in the order asked: A4 (read over the whole range,
+/// so a piano far off pitch is found), then A2 and A5 (searched around
+/// A4's offset), for how bass and treble drift from it.
+pub const PITCH_CHECK_MIDI: [u8; 3] = [69, 45, 81];
+
+/// `cents` folded into -600..=600: a piano is never an octave off, so a
+/// reading an octave away (a partial, a sub-harmonic) is the same pitch.
+fn fold_octaves(cents: f32, around: f32) -> f32 {
+    cents - 1200.0 * ((cents - around) / 1200.0).round()
 }
 
 /// Readings that must agree for a reading to count as stable.
@@ -94,7 +110,129 @@ impl ProfilingScreen {
             last_tick: None,
             show_target: true,
             recent_freqs: Vec::new(),
+            pitch_check: None,
+            check_offsets: Vec::new(),
         }
+    }
+
+    /// Start with the pitch check (A4, A2, A5) before the 88 keys.
+    pub fn start_pitch_check(&mut self) {
+        self.pitch_check = Some(0);
+        self.check_offsets.clear();
+    }
+
+    /// Leave the pitch check without measuring (as if every check note
+    /// were skipped).
+    pub fn skip_pitch_check(&mut self) {
+        while let Some(step) = self.pitch_check {
+            self.next_check(step);
+        }
+    }
+
+    /// Whether the pitch check is in progress.
+    pub fn is_checking_pitch(&self) -> bool {
+        self.pitch_check.is_some()
+    }
+
+    /// The reference offsets measured by the pitch check: (MIDI, cents).
+    pub fn check_offsets(&self) -> &[(u8, f32)] {
+        &self.check_offsets
+    }
+
+    /// MIDI note being read now: the pitch-check note, else the key.
+    pub fn current_midi(&self) -> u8 {
+        match self.pitch_check {
+            Some(step) => PITCH_CHECK_MIDI[step],
+            None => self.current_note().midi,
+        }
+    }
+
+    /// The offset (cents) the current key is expected at: the previous
+    /// key's, if it was measured (the piano drifts slowly along the
+    /// keyboard), else the pitch check's, interpolated between its notes;
+    /// 0 without either.
+    pub fn expected_offset(&self) -> f32 {
+        if let Some(step) = self.pitch_check {
+            // A2 and A5 are searched around A4's offset.
+            return if step == 0 {
+                0.0
+            } else {
+                self.check_offsets
+                    .iter()
+                    .find(|(m, _)| *m == PITCH_CHECK_MIDI[0])
+                    .map(|&(_, c)| c)
+                    .unwrap_or(0.0)
+            };
+        }
+        let idx = self.current_note_idx;
+        if let Some(previous) = idx
+            .checked_sub(1)
+            .and_then(|i| self.profile.notes[i].as_ref())
+        {
+            return previous.cents;
+        }
+        let midi = self.current_note().midi as f32;
+        let mut points: Vec<(f32, f32)> = self
+            .check_offsets
+            .iter()
+            .map(|&(m, c)| (m as f32, c))
+            .collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        match points.as_slice() {
+            [] => 0.0,
+            [(_, c)] => *c,
+            _ => {
+                let first = points[0];
+                let last = points[points.len() - 1];
+                if midi <= first.0 {
+                    first.1
+                } else if midi >= last.0 {
+                    last.1
+                } else {
+                    let w = points.windows(2).find(|w| midi <= w[1].0).unwrap();
+                    let t = (midi - w[0].0) / (w[1].0 - w[0].0);
+                    w[0].1 + t * (w[1].1 - w[0].1)
+                }
+            }
+        }
+    }
+
+    /// Frequency the detection should search around: the target moved by
+    /// [`Self::expected_offset`]. `None` for the first pitch-check note,
+    /// read over the whole range.
+    pub fn detection_center(&self) -> Option<f32> {
+        if self.pitch_check == Some(0) {
+            return None;
+        }
+        Some(self.target_freq * 2f32.powf(self.expected_offset() / 1200.0))
+    }
+
+    /// Record the pitch-check note being read (Space). Returns `false`
+    /// without a reading.
+    fn confirm_check(&mut self, step: usize) -> bool {
+        let Some(freq) = self.current_freq else {
+            return false;
+        };
+        let raw = cents_between(freq, self.target_freq);
+        let around = if step == 0 {
+            0.0
+        } else {
+            self.expected_offset()
+        };
+        self.check_offsets
+            .push((PITCH_CHECK_MIDI[step], fold_octaves(raw, around)));
+        self.next_check(step);
+        true
+    }
+
+    /// Next pitch-check note, or the keys after the last one.
+    fn next_check(&mut self, step: usize) {
+        self.pitch_check = (step + 1 < PITCH_CHECK_MIDI.len()).then_some(step + 1);
+        self.current_freq = None;
+        self.current_cents = None;
+        self.current_confidence = None;
+        self.reset_partials();
+        self.reset_needle();
     }
 
     /// Show the target and the needle (`true`, the default), or only the
@@ -246,6 +384,10 @@ impl ProfilingScreen {
     /// deviation and queues first (after the temperament octave). Use skip
     /// to pass over a note deliberately.
     pub fn confirm_note(&mut self) -> bool {
+        if let Some(step) = self.pitch_check {
+            self.confirm_check(step);
+            return false;
+        }
         let (Some(freq), Some(cents), Some(confidence)) = (
             self.current_freq,
             self.current_cents,
@@ -283,6 +425,10 @@ impl ProfilingScreen {
     /// Skip the current note without recording.
     /// Returns true if profiling is now complete.
     pub fn skip_note(&mut self) -> bool {
+        if let Some(step) = self.pitch_check {
+            self.next_check(step);
+            return false;
+        }
         self.current_note_idx += 1;
         self.current_freq = None;
         self.current_cents = None;
@@ -295,7 +441,7 @@ impl ProfilingScreen {
 
     /// Go back to the previous note.
     pub fn go_back(&mut self) {
-        if self.current_note_idx > 0 {
+        if self.pitch_check.is_none() && self.current_note_idx > 0 {
             self.current_note_idx -= 1;
             self.current_freq = None;
             self.current_cents = None;
@@ -453,6 +599,10 @@ impl Default for ProfilingScreen {
 
 impl Widget for &ProfilingScreen {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        if let Some(step) = self.pitch_check {
+            self.render_pitch_check(step, area, buf);
+            return;
+        }
         let note = self.current_note();
         let title = format!(" Profile: {} ", note.display_name());
 
@@ -560,6 +710,68 @@ impl Widget for &ProfilingScreen {
 }
 
 impl ProfilingScreen {
+    /// The pitch check: which reference note to play, the reading, and the
+    /// offsets found so far.
+    fn render_pitch_check(&self, step: usize, area: Rect, buf: &mut Buffer) {
+        let name = NOTES[PITCH_CHECK_MIDI[step] as usize - 21].display_name();
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Theme::border())
+            .title(format!(
+                " Pitch check {}/{}: {} ",
+                step + 1,
+                PITCH_CHECK_MIDI.len(),
+                name
+            ))
+            .title_style(Theme::title());
+        let inner = block.inner(area);
+        block.render(area, buf);
+        if inner.height < 14 || inner.width < 40 {
+            buf.set_string(inner.x, inner.y, "Terminal too small", Theme::warning());
+            return;
+        }
+        let found: Vec<String> = self
+            .check_offsets
+            .iter()
+            .map(|&(m, c)| format!("{} {:+.0} c", NOTES[m as usize - 21].display_name(), c))
+            .collect();
+        let mut lines = vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                format!("Play {} (one string).", name),
+                Theme::accent().add_modifier(Modifier::BOLD),
+            )),
+            Line::from(""),
+            Line::from(
+                "Before the 88 keys, A4, A2 and A5 give the piano's general pitch: each key is \
+                 then searched around it, so a piano far off pitch can be profiled.",
+            ),
+        ];
+        if !found.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("Found so far: {}", found.join(", ")),
+                Theme::muted(),
+            )));
+        }
+        let text_height = 8;
+        let [text_area, reading_area, help_area] = Layout::vertical([
+            Constraint::Length(text_height),
+            Constraint::Length(8),
+            Constraint::Min(1),
+        ])
+        .areas(inner);
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true })
+            .render(text_area, buf);
+        self.render_reading(reading_area, buf);
+        Paragraph::new("[Space] Record  [S] Skip this check  [Esc] Menu  [Q] Quit")
+            .style(Theme::muted())
+            .alignment(Alignment::Center)
+            .render(help_area, buf);
+    }
+
     /// The reading without a target: the note detected and its frequency,
     /// and whether the reading has settled.
     fn render_reading(&self, area: Rect, buf: &mut Buffer) {
@@ -599,7 +811,13 @@ impl ProfilingScreen {
             Line::from(Span::styled(state.0, state.1)),
             Line::from(""),
             Line::from(Span::styled(
-                "No target yet: the stretch is fitted from this profile.",
+                if self.pitch_check == Some(0) {
+                    "Read over the whole range: no target."
+                } else if self.pitch_check.is_some() {
+                    "Searched around A4's pitch."
+                } else {
+                    "No target yet: the stretch is fitted from this profile."
+                },
                 Theme::muted(),
             )),
         ];
@@ -1149,5 +1367,32 @@ mod tests {
         let screen = ProfilingScreen::new();
         assert!(screen.shows_target());
         assert!(render_to_string(&screen, 80, 30).contains("Target:"));
+    }
+
+    #[test]
+    fn test_expected_offset_interpolates_then_follows_the_previous_key() {
+        let mut screen = ProfilingScreen::new();
+        screen.check_offsets = vec![(69, -100.0), (45, -200.0), (81, -60.0)];
+        // A0 is below A2: A2's offset.
+        assert_eq!(screen.expected_offset(), -200.0);
+        screen.current_note_idx = 57 - 21; // A3, between A2 and A4
+        assert!((screen.expected_offset() + 150.0).abs() < 0.01);
+        screen.profile.record_note(56, 200.0, -120.0); // G#3 measured
+        assert_eq!(screen.expected_offset(), -120.0);
+    }
+
+    #[test]
+    fn test_pitch_check_screen_asks_for_a4_first() {
+        let mut screen = ProfilingScreen::new();
+        screen.start_pitch_check();
+        assert_eq!(screen.current_midi(), 69);
+        assert_eq!(screen.detection_center(), None);
+        let text = render_to_string(&screen, 80, 24);
+        assert!(text.contains("Pitch check 1/3: A4"), "{text}");
+        assert!(text.contains("[S] Skip this check"), "{text}");
+        assert!(!screen.confirm_note(), "no reading: stays");
+        assert_eq!(screen.current_midi(), 69);
+        screen.skip_note();
+        assert_eq!(screen.current_midi(), 45, "then A2");
     }
 }

@@ -361,6 +361,13 @@ is each note's distance to the target it is about to be tuned to: with
 new profile, not the curve the needle used while profiling (Railsback, unless
 `--profile` loaded one).
 
+Profiling starts with a pitch check: A4 (read over the whole range),
+then A2 and A5 (searched around A4's pitch); `Space` records, `S` skips.
+Each key is then searched around where it is expected - the previous
+key's deviation, or the check's, interpolated - rather than around its
+target, so a piano far off pitch (beyond `--max-deviation`) can still be
+profiled. Deviations are still recorded against the targets.
+
 On the profiling screen: `Space` confirms the current note, `B` goes back,
 `S` skips a note, `Esc` goes back to the menu (the notes measured so far
 stay in the profiles folder, but are not loaded), `Q` quits.

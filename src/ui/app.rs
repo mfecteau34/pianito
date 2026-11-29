@@ -1150,11 +1150,16 @@ impl App {
         let Some(profiling) = &mut self.profiling else {
             return;
         };
+        // The pitch check records no partials.
+        if profiling.is_checking_pitch() {
+            return;
+        }
         // Same gate as the reading itself: a still-ringing previous key's
         // spectrum is not this note's.
-        let cents = self
-            .temperament
-            .cents_from_target(freq, profiling.target_freq());
+        let center = profiling
+            .detection_center()
+            .unwrap_or(profiling.target_freq());
+        let cents = self.temperament.cents_from_target(freq, center);
         if cents.abs() > self.max_deviation {
             return;
         }
@@ -1224,7 +1229,9 @@ impl App {
     pub fn current_target_freq(&self) -> Option<f32> {
         match self.state {
             AppState::Tuning => self.tuning.as_ref().map(|t| t.target_freq()),
-            AppState::Profiling => self.profiling.as_ref().map(|p| p.target_freq()),
+            // Around the piano's general pitch (pitch check), not the bare
+            // target: a piano far off pitch must still be found.
+            AppState::Profiling => self.profiling.as_ref().and_then(|p| p.detection_center()),
             _ => None,
         }
     }
@@ -1434,6 +1441,9 @@ impl App {
         // don't exist yet: show the readings only, not the Railsback
         // stand-in (which the detection still aims at, out of sight).
         profiling.set_show_target(!self.targets_wait_for_profile());
+        // First the pitch check (A4, A2, A5): the piano's general pitch,
+        // around which every key is then searched.
+        profiling.start_pitch_check();
         // Saved (and autosaved) in the open tuning file's folder, under its
         // default name; the name can be changed at the end.
         if let Some(dir) = self.profiles_folder() {
@@ -1454,10 +1464,15 @@ impl App {
                     .profiling
                     .as_ref()
                     .map(ProfilingScreen::current_note_idx);
+                let was_checking = self
+                    .profiling
+                    .as_ref()
+                    .is_some_and(ProfilingScreen::is_checking_pitch);
                 let complete = match &mut self.profiling {
                     Some(profiling) => profiling.confirm_note(),
                     None => return,
                 };
+                self.announce_pitch_check(was_checking);
                 if complete {
                     self.finish_profiling();
                     return;
@@ -1484,10 +1499,15 @@ impl App {
             }
             KeyCode::Char('s') | KeyCode::Char('S') => {
                 // Skip current note
+                let was_checking = self
+                    .profiling
+                    .as_ref()
+                    .is_some_and(ProfilingScreen::is_checking_pitch);
                 let complete = match &mut self.profiling {
                     Some(profiling) => profiling.skip_note(),
                     None => return,
                 };
+                self.announce_pitch_check(was_checking);
                 if complete {
                     self.finish_profiling();
                     return;
@@ -1535,6 +1555,36 @@ impl App {
         } else {
             self.default_mode
         }
+    }
+
+    /// When the pitch check has just ended: say what it found.
+    fn announce_pitch_check(&mut self, was_checking: bool) {
+        let Some(profiling) = &self.profiling else {
+            return;
+        };
+        if !was_checking || profiling.is_checking_pitch() {
+            return;
+        }
+        let offsets = profiling.check_offsets();
+        let message = if offsets.is_empty() {
+            "Pitch check skipped: keys are searched around their targets".to_string()
+        } else {
+            let parts: Vec<String> = offsets
+                .iter()
+                .map(|&(m, c)| format!("{} {:+.0} c", crate::tuning::pitch_advice::note_name(m), c))
+                .collect();
+            format!(
+                "General pitch: {}. Keys are searched around it",
+                parts.join(", ")
+            )
+        };
+        self.status.upsert(
+            StatusId::ResumeWarning,
+            message,
+            Severity::Info,
+            Some(Duration::from_secs(10)),
+            Instant::now(),
+        );
     }
 
     /// Whether the final targets need the profile being made: a stretch
@@ -1717,7 +1767,9 @@ impl App {
     /// panel and the meter read from the same number.
     fn sync_profiling_target(&mut self) {
         let midi = match &self.profiling {
-            Some(profiling) if !profiling.is_complete() => profiling.current_note().midi,
+            Some(profiling) if profiling.is_checking_pitch() || !profiling.is_complete() => {
+                profiling.current_midi()
+            }
             _ => return,
         };
         let target = self.target_for_midi(midi);
@@ -1908,13 +1960,28 @@ impl App {
                     // panel agree
                     let target = profiling.target_freq();
                     let cents = self.temperament.cents_from_target(freq, target);
-                    if confidence > 0.6 && cents.abs() <= self.max_deviation {
+                    // The gate is around where the key is expected (the
+                    // piano's general pitch), not around its target. The
+                    // first pitch-check note (A4) takes any reading; A2 and
+                    // A5 at least the whole guided band.
+                    let (off_center, limit) = match profiling.detection_center() {
+                        None => (0.0, f32::INFINITY),
+                        Some(center) => {
+                            let off = self.temperament.cents_from_target(freq, center);
+                            if profiling.is_checking_pitch() {
+                                (off, self.max_deviation.max(200.0))
+                            } else {
+                                (off, self.max_deviation)
+                            }
+                        }
+                    };
+                    if confidence > 0.6 && off_center.abs() <= limit {
                         profiling.update(freq, cents, confidence);
                         self.observe_range(None, Instant::now());
                     } else {
                         profiling.clear();
                         if confidence > 0.6 {
-                            self.observe_range(Some(cents), Instant::now());
+                            self.observe_range(Some(off_center), Instant::now());
                         }
                     }
                 }
@@ -2378,6 +2445,7 @@ mod tests {
 
     use super::*;
     use crate::audio::TestAudioSource;
+    use crate::ui::screens::profiling::PITCH_CHECK_MIDI;
 
     fn test_config(a4: f32) -> EffectiveConfig {
         EffectiveConfig {
@@ -3253,6 +3321,7 @@ mod tests {
     #[test]
     fn test_no_beep_when_disabled() {
         let mut app = App::with_config(&test_config(440.0)); // beep: false
+        app.mode_select.select(SelectedMode::ConcertPitch);
         app.start_session();
         app.handle_key(KeyCode::Char(' '));
 
@@ -3511,6 +3580,7 @@ mod tests {
         let mut app = App::new();
         app.mode_select.select(SelectedMode::Profile);
         app.start_session();
+        skip_pitch_check(&mut app);
 
         let profiling = app.profiling.as_ref().unwrap();
         let expected = app.target_for_midi(profiling.current_note().midi);
@@ -3532,6 +3602,7 @@ mod tests {
         let mut app = App::with_config(&test_config(440.0));
         app.mode_select.select(SelectedMode::Profile);
         app.start_session();
+        skip_pitch_check(&mut app);
         assert_eq!(app.state(), AppState::Profiling);
 
         let target = app
@@ -3573,11 +3644,76 @@ mod tests {
 
     const TEST_SAMPLE_RATE: u32 = 44_100;
 
+    #[test]
+    fn test_piano_far_below_pitch_can_be_profiled() {
+        // 300 c (3 semitones) flat everywhere, max deviation 80 c: without
+        // the pitch check no key would ever be accepted.
+        let flat = |hz: f32| hz * 2f32.powf(-300.0 / 1200.0);
+        let mut app = App::with_config(&test_config(440.0));
+        app.max_deviation = 80.0;
+        app.start_profiling();
+        assert!(app.profiling.as_ref().unwrap().is_checking_pitch());
+        assert_eq!(app.current_target_freq(), None, "A4: whole range");
+
+        for midi in PITCH_CHECK_MIDI {
+            let target = app.target_for_midi(midi);
+            if midi != PITCH_CHECK_MIDI[0] {
+                let center = app.current_target_freq().unwrap();
+                assert!((1200.0 * (center / flat(target)).log2()).abs() < 1.0);
+            }
+            app.update_pitch(flat(target), 0.9);
+            app.handle_key(KeyCode::Char(' '));
+        }
+        let profiling = app.profiling.as_ref().unwrap();
+        assert!(!profiling.is_checking_pitch());
+        assert!(profiling
+            .check_offsets()
+            .iter()
+            .all(|(_, c)| (c + 300.0).abs() < 1.0));
+        assert!(app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .is_some_and(|t| t.contains("General pitch: A4 -300 c")));
+
+        // A0, A#0: searched around the general pitch, then the previous key.
+        for midi in [21u8, 22] {
+            let target = app.target_for_midi(midi);
+            app.update_pitch(flat(target), 0.9);
+            app.handle_key(KeyCode::Char(' '));
+            let note = app.profiling.as_ref().unwrap().profile().notes[midi as usize - 21]
+                .clone()
+                .expect("recorded");
+            assert!((note.cents + 300.0).abs() < 1.0, "{}", note.cents);
+        }
+    }
+
+    #[test]
+    fn test_pitch_check_folds_an_octave_error() {
+        let mut app = App::with_config(&test_config(440.0));
+        app.start_profiling();
+        // A4 read an octave up, 20 c flat: the piano is 20 c flat.
+        app.update_pitch(880.0 * 2f32.powf(-20.0 / 1200.0), 0.9);
+        app.handle_key(KeyCode::Char(' '));
+        let offsets = app.profiling.as_ref().unwrap().check_offsets().to_vec();
+        assert_eq!(offsets.len(), 1);
+        assert!((offsets[0].1 + 20.0).abs() < 0.5, "{offsets:?}");
+    }
+
+    /// Skip the pitch check (S on A4, A2 and A5): keys are then searched
+    /// around their targets, as before the check existed.
+    fn skip_pitch_check(app: &mut App) {
+        for _ in 0..PITCH_CHECK_MIDI.len() {
+            app.handle_key(KeyCode::Char('s'));
+        }
+        assert!(!app.profiling.as_ref().unwrap().is_checking_pitch());
+    }
+
     /// App in Profiling state with a known sample rate.
     fn profiling_app() -> App {
         let mut app = App::with_config(&test_config(440.0));
         app.mode_select.select(SelectedMode::Profile);
         app.start_session();
+        skip_pitch_check(&mut app);
         app.set_sample_rate(TEST_SAMPLE_RATE);
         assert_eq!(app.state(), AppState::Profiling);
         app
