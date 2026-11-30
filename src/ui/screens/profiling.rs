@@ -68,6 +68,9 @@ pub struct ProfilingScreen {
     /// The current note's latest readings (Hz), for the stability shown
     /// when the target is hidden.
     recent_freqs: Vec<f32>,
+    /// Whether the note is still sounding: `false` once the detector
+    /// reports silence. The reading itself is kept (see [`Self::clear`]).
+    sounding: bool,
     /// Pitch check before the 88 keys: index into [`PITCH_CHECK_MIDI`] of
     /// the reference note being read, `None` once done (or never started).
     pitch_check: Option<usize>,
@@ -110,6 +113,7 @@ impl ProfilingScreen {
             last_tick: None,
             show_target: true,
             recent_freqs: Vec::new(),
+            sounding: false,
             pitch_check: None,
             check_offsets: Vec::new(),
         }
@@ -244,6 +248,7 @@ impl ProfilingScreen {
         self.current_freq = None;
         self.current_cents = None;
         self.current_confidence = None;
+        self.sounding = false;
         self.reset_partials();
         self.reset_needle();
     }
@@ -325,19 +330,22 @@ impl ProfilingScreen {
         self.current_freq = Some(freq);
         self.current_cents = Some(cents);
         self.current_confidence = Some(confidence);
+        self.sounding = true;
     }
 
-    /// Clear detected pitch (silence).
+    /// The note faded (the detector reports silence).
     ///
-    /// The strike's accumulated partial frames are deliberately kept (issue
-    /// #86): `App` calls this whenever a frame drops below the confidence
-    /// floor, which happens mid-strike, so wiping them here would discard the
-    /// very frames confirm is meant to reduce. Only a note advance resets
-    /// them.
+    /// The last confident reading is kept, as on the tuning screen (issue
+    /// #80): Space after the string decays records it, and the screen does
+    /// not blink back to "Listening" between strikes. Frames below the
+    /// confidence floor never reach here (`App` simply ignores them), so a
+    /// bass note whose confidence hovers near the floor no longer flickers
+    /// the reading off and on, leaving Space to land on a gap.
+    ///
+    /// The strike's accumulated partial frames are kept too (issue #86).
+    /// Only a note advance resets the reading and the frames.
     pub fn clear(&mut self) {
-        self.current_freq = None;
-        self.current_cents = None;
-        self.current_confidence = None;
+        self.sounding = false;
     }
 
     /// Add one frame's measured partial spectrum to the current strike
@@ -431,6 +439,7 @@ impl ProfilingScreen {
         self.current_freq = None;
         self.current_cents = None;
         self.current_confidence = None;
+        self.sounding = false;
 
         self.is_complete()
     }
@@ -446,6 +455,7 @@ impl ProfilingScreen {
         self.current_freq = None;
         self.current_cents = None;
         self.current_confidence = None;
+        self.sounding = false;
         self.reset_partials();
         self.reset_needle();
 
@@ -459,6 +469,7 @@ impl ProfilingScreen {
             self.current_freq = None;
             self.current_cents = None;
             self.current_confidence = None;
+            self.sounding = false;
             self.reset_partials();
             self.reset_needle();
         }
@@ -811,10 +822,14 @@ impl ProfilingScreen {
                 } else {
                     "?".to_string()
                 };
-                let state = if self.is_stable() {
-                    ("Reading stable: [Space] to record it", Theme::accent())
-                } else {
-                    ("Settling...", Theme::muted())
+                let state = match (self.sounding, self.is_stable()) {
+                    (true, true) => ("Reading stable: [Space] to record it", Theme::accent()),
+                    (true, false) => ("Settling...", Theme::muted()),
+                    (false, true) => (
+                        "Note faded, reading kept: [Space] to record it",
+                        Theme::accent(),
+                    ),
+                    (false, false) => ("Faded before settling: play it again", Theme::muted()),
                 };
                 (format!("{}  {:.2} Hz", name, freq), state)
             }
@@ -1020,6 +1035,37 @@ mod tests {
         screen.set_current_partials(27.5, sample_partials());
         screen.clear();
         assert_eq!(screen.current_partials(), sample_partials().as_slice());
+    }
+
+    #[test]
+    fn test_reading_survives_the_note_fading() {
+        let mut screen = ProfilingScreen::new();
+        screen.update(27.6, 6.0, 0.9);
+        screen.clear();
+        assert_eq!(screen.current_freq, Some(27.6), "kept for Space");
+        assert!(!screen.sounding);
+        assert!(!screen.confirm_note());
+        assert!(screen.profile().notes[0].is_some(), "recorded after fading");
+        assert_eq!(screen.current_freq, None, "the next key starts afresh");
+    }
+
+    #[test]
+    fn test_faded_reading_tells_whether_it_settled() {
+        let mut screen = ProfilingScreen::new();
+        screen.set_show_target(false);
+        for _ in 0..STABLE_READINGS {
+            screen.update(27.6, 6.0, 0.9);
+        }
+        screen.clear();
+        let text = render_to_string(&screen, 80, 30);
+        assert!(text.contains("reading kept: [Space]"), "{text}");
+
+        let mut screen = ProfilingScreen::new();
+        screen.set_show_target(false);
+        screen.update(27.6, 6.0, 0.9);
+        screen.clear();
+        let text = render_to_string(&screen, 80, 30);
+        assert!(text.contains("Faded before settling"), "{text}");
     }
 
     #[test]
@@ -1331,7 +1377,7 @@ mod tests {
         screen.advance_animation(t0);
         screen.update(440.0, 8.0, 0.9);
         screen.advance_animation(t0 + Duration::from_secs(2));
-        // A frame below the confidence floor: the needle must not sag to 0.
+        // The string decays: the needle must not sag to 0.
         screen.clear();
         screen.advance_animation(t0 + Duration::from_secs(3));
         assert!((screen.needle_trail.smoothed() - 8.0).abs() < 0.01);

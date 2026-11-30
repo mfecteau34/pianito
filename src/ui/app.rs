@@ -2219,7 +2219,11 @@ impl App {
                         profiling.update(freq, cents, confidence);
                         self.observe_range(None, Instant::now());
                     } else {
-                        profiling.clear();
+                        // A rejected frame is left out, not taken as
+                        // silence: clearing here made a bass note whose
+                        // confidence hovers near the floor blink between
+                        // its reading and "Listening", and Space only
+                        // registered while the reading was up.
                         if confidence > 0.6 {
                             self.observe_range(Some(off_center), Instant::now());
                         }
@@ -3942,6 +3946,53 @@ mod tests {
             "the deviation is the point: {}",
             recorded.cents
         );
+    }
+
+    #[test]
+    fn test_profiling_space_works_between_low_confidence_frames() {
+        // A bass note's confidence hovers near the 0.6 floor: frames just
+        // under it used to erase the reading, so Space only registered when
+        // it happened to land on a confident frame.
+        let mut app = profiling_app();
+        let target = app.profiling.as_ref().unwrap().target_freq();
+        app.update_pitch(sharp(target, 7.0), 0.75);
+        app.update_pitch(sharp(target, 30.0), 0.55); // under the floor: left out
+        app.handle_key(KeyCode::Char(' '));
+
+        let profiling = app.profiling.as_ref().unwrap();
+        assert_eq!(profiling.current_note_idx(), 1, "Space must take the note");
+        let recorded = profiling.profile().notes[0].as_ref().expect("A0 recorded");
+        assert!(
+            (recorded.cents - 7.0).abs() < 0.5,
+            "the confident reading, not the rejected frame: {}",
+            recorded.cents
+        );
+    }
+
+    #[test]
+    fn test_profiling_space_after_the_note_fades_records_its_reading() {
+        // As on the tuning screen (issue #80): the string decays before
+        // Space, and the strike's reading is what gets recorded.
+        let mut app = profiling_app();
+        let target = app.profiling.as_ref().unwrap().target_freq();
+        app.update_pitch(sharp(target, -12.0), 0.9);
+        app.clear_pitch();
+        app.handle_key(KeyCode::Char(' '));
+
+        let profiling = app.profiling.as_ref().unwrap();
+        assert_eq!(profiling.current_note_idx(), 1);
+        let recorded = profiling.profile().notes[0].as_ref().expect("A0 recorded");
+        assert!((recorded.cents + 12.0).abs() < 0.5, "{}", recorded.cents);
+    }
+
+    #[test]
+    fn test_profiling_space_without_any_reading_still_records_nothing() {
+        let mut app = profiling_app();
+        let target = app.profiling.as_ref().unwrap().target_freq();
+        app.update_pitch(target, 0.55); // never confident enough
+        app.clear_pitch();
+        app.handle_key(KeyCode::Char(' '));
+        assert_eq!(app.profiling.as_ref().unwrap().current_note_idx(), 0);
     }
 
     // ---- Partial spectra capture during profiling (issue #22) -------------

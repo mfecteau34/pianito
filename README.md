@@ -343,6 +343,10 @@ profile being made), so no target or needle is shown: only the note
 detected, its frequency, and whether the reading is stable. In every other
 case the target and the needle are shown as usual.
 
+A reading stays up until the next key: frames the detector is unsure of
+(common in the bass) are left out without erasing it, and Space after the
+string has faded records the strike's last confident reading.
+
 At the end, pianito recommends an A4, shown as a setting already filled in:
 the piano's own pitch (the median deviation of A2-C7, or of C6-G7 if the
 treble sits lower), rounded down to 0.1 Hz, so the fewest strings go up -
