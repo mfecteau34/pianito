@@ -622,21 +622,20 @@ impl Widget for &ProfilingScreen {
             return;
         }
 
-        // Full layout needs 23 rows; below that, drop the piano and spacers
-        // so the meter (the core feedback) keeps its full height.
-        let (progress_area, piano_area, info_area, meter_area, help_area) = if inner.height >= 23 {
+        // Full layout needs 22 rows (a stock 80x24 terminal); below that,
+        // drop the piano and spacers so the meter (the core feedback)
+        // keeps its full height.
+        let (progress_area, piano_area, info_area, meter_area, help_area) = if inner.height >= 22 {
             let chunks = Layout::vertical([
-                Constraint::Length(2), // Progress bar
-                Constraint::Length(1), // Spacer
-                Constraint::Length(4), // Piano visualization
-                Constraint::Length(1), // Spacer
-                Constraint::Length(4), // Note info
-                Constraint::Length(1), // Spacer
-                Constraint::Length(8), // Meter
-                Constraint::Length(2), // Help text
+                Constraint::Length(2),                   // Progress bar
+                Constraint::Length(Piano::LABELED_ROWS), // Piano and its names
+                Constraint::Length(4),                   // Note info
+                Constraint::Length(1),                   // Spacer
+                Constraint::Length(8),                   // Meter
+                Constraint::Length(2),                   // Help text
             ])
             .split(inner);
-            (chunks[0], Some(chunks[2]), chunks[4], chunks[6], chunks[7])
+            (chunks[0], Some(chunks[1]), chunks[2], chunks[4], chunks[5])
         } else {
             let chunks = Layout::vertical([
                 Constraint::Length(2), // Progress bar
@@ -753,8 +752,12 @@ impl ProfilingScreen {
                 Theme::muted(),
             )));
         }
-        // The keyboard (6 rows: keys, arrow, octave names) when it fits.
-        let keyboard_height = if inner.height >= 21 { 6 } else { 0 };
+        // The keyboard and its name line, when it fits.
+        let keyboard_height = if inner.height >= 20 {
+            Piano::LABELED_ROWS
+        } else {
+            0
+        };
         let [text_area, reading_area, keyboard_area, help_area] = Layout::vertical([
             Constraint::Min(5),
             Constraint::Length(8),
@@ -768,7 +771,9 @@ impl ProfilingScreen {
             .render(text_area, buf);
         self.render_reading(reading_area, buf);
         if keyboard_height > 0 {
-            render_keyboard_at(PITCH_CHECK_MIDI[step], keyboard_area, buf);
+            Piano::full()
+                .current(Some(PITCH_CHECK_MIDI[step] as usize - 21))
+                .render(keyboard_area, buf);
         }
         Paragraph::new("[Space] Record  [S] Skip this check  [Esc] Menu  [Q] Quit")
             .style(Theme::muted())
@@ -833,49 +838,6 @@ impl ProfilingScreen {
                     .border_style(Theme::muted()),
             )
             .render(area, buf);
-    }
-}
-
-/// The whole keyboard, `midi` lit, with an arrow and its name under it and
-/// the C keys named (C1 ... C8) to find it on the piano.
-fn render_keyboard_at(midi: u8, area: Rect, buf: &mut Buffer) {
-    let index = midi as usize - 21;
-    let piano = Piano::full().current(Some(index));
-    let width = piano.width().min(area.width as usize) as u16;
-    let x = area.x + (area.width - width) / 2;
-    let columns = piano.key_columns(width);
-    piano.render(Rect::new(x, area.y, width, 4), buf);
-    if area.height < 6 {
-        return;
-    }
-    let right = x + width;
-    // Octave names under the C keys, then the requested key over them.
-    for &(key, col) in &columns {
-        let name = NOTES[key].display_name();
-        if name.starts_with('C') && !name.contains('#') {
-            let at = x + col;
-            if at + name.len() as u16 <= right {
-                buf.set_string(at, area.y + 5, &name, Theme::muted());
-            }
-        }
-    }
-    if let Some(&(_, col)) = columns.iter().find(|&&(key, _)| key == index) {
-        let at = x + col;
-        buf.set_string(at, area.y + 4, "▲", Theme::accent());
-        let label = NOTES[index].display_name();
-        let start = at
-            .saturating_sub(label.len() as u16 / 2)
-            .clamp(x, right.saturating_sub(label.len() as u16));
-        // Clear the octave names under the label so it stands alone.
-        for cx in start.saturating_sub(1)..(start + label.len() as u16 + 1).min(right) {
-            buf[(cx, area.y + 5)].set_char(' ');
-        }
-        buf.set_string(
-            start,
-            area.y + 5,
-            &label,
-            Theme::accent().add_modifier(Modifier::BOLD),
-        );
     }
 }
 
@@ -1297,14 +1259,24 @@ mod tests {
 
     #[test]
     fn test_small_terminal_drops_piano_keeps_meter() {
-        // Stock 80x24 terminal: inner is 78x22, below the 23-row full layout
+        // Stock 80x24 shows the piano (next test); one row less drops it.
         let screen = ProfilingScreen::new();
-        let rendered = render_to_string(&screen, 80, 24);
+        let rendered = render_to_string(&screen, 80, 23);
 
         assert!(!rendered.contains("Terminal too small"));
         assert!(rendered.contains("Listening..."), "meter must be visible");
         assert!(rendered.contains("Profiled: 0/88"), "info must be visible");
         assert!(!rendered.contains('╚'), "piano dropped at this height");
+    }
+
+    #[test]
+    fn test_stock_80x24_shows_the_piano_and_its_names() {
+        let screen = ProfilingScreen::new();
+        let rendered = render_to_string(&screen, 80, 24);
+        assert!(rendered.contains('╚'), "piano visible:\n{rendered}");
+        assert!(rendered.contains("A0  C1"), "names visible:\n{rendered}");
+        assert!(rendered.contains("Listening..."));
+        assert!(rendered.contains("[Space] Confirm"));
     }
 
     #[test]
@@ -1437,14 +1409,11 @@ mod tests {
         let text = render_to_string(&screen, 80, 24);
         assert!(text.contains("Pitch check 1/3: A4"), "{text}");
         assert!(text.contains("[S] Skip this check"), "{text}");
-        // The keyboard shows where A4 is: an arrow over its name, C names.
+        // The keyboard shows where A4 is: its name under it, C names.
         let lines: Vec<&str> = text.lines().collect();
-        let arrow = lines.iter().position(|l| l.contains('▲')).expect(&text);
-        assert!(lines[arrow + 1].contains("A4"), "{text}");
-        assert!(
-            lines[arrow + 1].contains("C4") || lines[arrow + 1].contains("C5"),
-            "{text}"
-        );
+        let border = lines.iter().position(|l| l.contains("╩═╩")).expect(&text);
+        let names = lines[border + 1];
+        assert!(names.contains("A4") && names.contains("C3"), "{text}");
         assert!(!screen.confirm_note(), "no reading: stays");
         assert_eq!(screen.current_midi(), 69);
         screen.skip_note();

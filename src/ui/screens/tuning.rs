@@ -44,8 +44,8 @@ impl TuningLayoutPlan {
     /// original layout are cut entirely to buy back rows for the piano at
     /// 80x24).
     const HEADER_SPACER_ROWS: u16 = 1;
-    /// [`Piano`] itself refuses to render below this height.
-    const PIANO_ROWS: u16 = 4;
+    /// The keyboard and its name line ([`Piano::LABELED_ROWS`]).
+    const PIANO_ROWS: u16 = Piano::LABELED_ROWS;
     /// Instructions capped at ~4 rows (issue #32 deferred item), instead
     /// of the `Min(6)` that used to let prose soak up the meter's space.
     const INSTRUCTIONS_ROWS: u16 = 4;
@@ -1096,7 +1096,7 @@ mod tests {
         }
 
         #[test]
-        fn test_piano_area_gets_its_required_four_rows() {
+        fn test_piano_area_gets_its_keys_and_name_line() {
             let plan = TuningLayoutPlan {
                 show_piano: true,
                 show_glyph: true,
@@ -1104,7 +1104,7 @@ mod tests {
                 show_help: true,
             };
             let areas = layout_areas(Rect::new(0, 0, 40, 22), plan);
-            assert_eq!(areas.piano.unwrap().height, 4);
+            assert_eq!(areas.piano.unwrap().height, Piano::LABELED_ROWS);
         }
     }
 

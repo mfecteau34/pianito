@@ -22,6 +22,7 @@ use ratatui::{
     widgets::Widget,
 };
 
+use crate::tuning::notes::NOTES;
 use crate::ui::theme::Theme;
 
 /// Characters for piano rendering.
@@ -88,6 +89,12 @@ pub struct Piano {
 }
 
 impl Piano {
+    /// Rows of the keyboard itself.
+    pub const KEY_ROWS: u16 = 4;
+    /// Rows with the name line under it (C keys named, current key in
+    /// accent): drawn whenever the area is this tall.
+    pub const LABELED_ROWS: u16 = 5;
+
     /// Create a piano starting at `start_midi` with `num_keys` keys.
     ///
     /// Default colors are threaded from [`Theme`] (not hardcoded) so they
@@ -389,6 +396,63 @@ impl Widget for Piano {
         for row in 0..4 {
             self.render_row(&cells, row, offset, area, buf);
         }
+        if area.height >= Self::LABELED_ROWS {
+            self.render_labels(area, buf);
+        }
+    }
+}
+
+impl Piano {
+    /// Display name of key `index` ("C4", "A#0").
+    fn key_name(&self, index: usize) -> String {
+        NOTES
+            .get((self.start_midi as usize + index).wrapping_sub(21))
+            .map(|n| n.display_name())
+            .unwrap_or_default()
+    }
+
+    /// The name line under the keyboard (row 4 of `area`): every C key
+    /// named, and the current key's name under it, in accent.
+    fn render_labels(&self, area: Rect, buf: &mut Buffer) {
+        let y = area.y + Self::KEY_ROWS;
+        let columns = self.key_columns(area.width);
+        let shown = self.width().min(area.width as usize) as u16;
+        let right = area.x + shown;
+        // The current key's name, centered under it and kept in view.
+        let current = self.current.and_then(|index| {
+            let col = columns.iter().find(|&&(key, _)| key == index)?.1;
+            let name = self.key_name(index);
+            let len = name.chars().count() as u16;
+            let start = (area.x + col)
+                .saturating_sub((len - 1) / 2)
+                .clamp(area.x, right.saturating_sub(len));
+            Some((start, name, len))
+        });
+        for &(key, col) in &columns {
+            if (self.start_midi as usize + key) % 12 != 0 {
+                continue;
+            }
+            let name = self.key_name(key);
+            let at = area.x + col;
+            let end = at + name.chars().count() as u16;
+            // A C name touching the current key's name is left out.
+            let clashes = current
+                .as_ref()
+                .is_some_and(|(start, _, len)| at <= start + len && *start <= end);
+            if end <= right && !clashes {
+                buf.set_string(at, y, &name, Theme::muted());
+            }
+        }
+        if let Some((start, name, _)) = current {
+            buf.set_string(
+                start,
+                y,
+                &name,
+                Style::default()
+                    .fg(self.current_color)
+                    .add_modifier(ratatui::style::Modifier::BOLD),
+            );
+        }
     }
 }
 
@@ -406,6 +470,22 @@ mod tests {
         let full = Piano::full().current(Some(48));
         let a4 = full.key_columns(40).into_iter().find(|&(i, _)| i == 48);
         assert_eq!(a4.map(|(_, c)| c), Some(20));
+    }
+
+    #[test]
+    fn test_name_line_under_the_keys() {
+        let area = Rect::new(0, 0, 40, 5);
+        let mut buf = Buffer::empty(area);
+        Piano::full().current(Some(48)).render(area, &mut buf);
+        let line: String = (0..40).map(|x| buf[(x, 4)].symbol().to_string()).collect();
+        assert!(line.contains("A4"), "{line}");
+        assert!(line.contains("C4"), "{line}");
+        // Four rows: no name line.
+        let area = Rect::new(0, 0, 40, 4);
+        let mut buf = Buffer::empty(area);
+        Piano::full().current(Some(48)).render(area, &mut buf);
+        let line: String = (0..40).map(|x| buf[(x, 3)].symbol().to_string()).collect();
+        assert!(!line.contains("A4"), "{line}");
     }
 
     #[test]

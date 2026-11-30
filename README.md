@@ -371,8 +371,9 @@ new profile, not the curve the needle used while profiling (Railsback, unless
 
 Profiling starts with a pitch check: A4 (read over the whole range),
 then A2 and A5 (searched around A4's pitch); `Space` records, `S` skips.
-A keyboard under the reading shows where the requested key is (an arrow
-over its name, the C keys named C1-C8).
+A keyboard under the reading shows where the requested key is: the same
+keyboard as on the profiling and tuning screens, whose name line names the
+C keys (C1-C8) and the current key under it.
 Each key is then searched around where it is expected - the previous
 key's deviation, or the check's, interpolated - rather than around its
 target, so a piano far off pitch (beyond `--max-deviation`) can still be
