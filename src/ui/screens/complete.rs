@@ -73,8 +73,9 @@ impl CompleteScreen {
     }
 
     /// After a pitch-raise session: `still_below` notes stopped short of
-    /// their final target, by up to `max_left` cents.
-    pub fn with_raise_summary(mut self, still_below: usize, max_left: f32) -> Self {
+    /// their final target, by up to `max_left` cents; `wait_days`: the
+    /// wait suggested before the next one.
+    pub fn with_raise_summary(mut self, still_below: usize, max_left: f32, wait_days: u32) -> Self {
         self.raise_note = Some(if still_below == 0 {
             "Pitch raise: every note reached its final target. Let the piano settle, \
              then Profile Piano again to check it held."
@@ -82,10 +83,10 @@ impl CompleteScreen {
         } else {
             format!(
                 "Pitch raise: {} notes still below their final target (up to {:.0} c). \
-                 Wait about {} weeks, then Profile Piano again (e.g. \"Raise 2\").",
+                 Wait about {}, then Profile Piano again (e.g. \"Raise 2\").",
                 still_below,
                 max_left,
-                crate::ui::screens::raise_plan::RAISE_WAIT_DAYS / 7
+                crate::ui::screens::raise_plan::wait_text(wait_days)
             )
         });
         self

@@ -2,7 +2,7 @@
 //!
 //! A tuning file names the piano, describes it in free text (make, model,
 //! serial number, owner...), and keeps every setting the last session used:
-//! A4, tolerance, max deviation, stretch mode, beep, default mode, a copy of
+//! A4, tolerance, max deviation, pitch-raise cap and wait, stretch mode, beep, default mode, a copy of
 //! the `--target-curve` file and a link to the piano's profile. Opening it
 //! restores them; a setting given on the command line replaces the saved one
 //! and is saved in its place. Tuning sessions are linked to their file
@@ -26,6 +26,25 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 fn default_schema_version() -> u32 {
     SCHEMA_VERSION
+}
+
+/// Default pitch-raise cap: the most a note goes up in one pitch-raise
+/// session, in cents. Low on purpose: old strings break at their friction
+/// points (pin, agraffe, bridge), not from the tension itself.
+pub const DEFAULT_RAISE_CAP_CENTS: f32 = 5.0;
+/// Pitch-raise cap range (cents), as `--raise-cap`.
+pub const RAISE_CAP_RANGE: std::ops::RangeInclusive<f32> = 1.0..=50.0;
+/// Default wait suggested between two pitch-raise sessions, in days.
+pub const DEFAULT_RAISE_WAIT_DAYS: u32 = 21;
+/// Pitch-raise wait range (days), as `--raise-wait`.
+pub const RAISE_WAIT_RANGE: std::ops::RangeInclusive<u32> = 1..=365;
+
+fn default_raise_cap() -> f32 {
+    DEFAULT_RAISE_CAP_CENTS
+}
+
+fn default_raise_wait_days() -> u32 {
+    DEFAULT_RAISE_WAIT_DAYS
 }
 
 /// A copy of a `--target-curve` file, so the tuning file keeps working when
@@ -98,6 +117,12 @@ pub struct TuningSettings {
     pub tolerance: f32,
     /// Readings further than this from the target are ignored (cents).
     pub max_deviation: f32,
+    /// Pitch raise: the most a note goes up in one session (cents).
+    #[serde(default = "default_raise_cap")]
+    pub raise_cap: f32,
+    /// Pitch raise: days suggested between two sessions.
+    #[serde(default = "default_raise_wait_days")]
+    pub raise_wait_days: u32,
     /// Stretch mode.
     pub stretch: StretchMode,
     /// Lock beep.
@@ -168,6 +193,10 @@ pub struct SettingOverrides {
     pub tolerance: Option<f32>,
     /// `--max-deviation`.
     pub max_deviation: Option<f32>,
+    /// `--raise-cap`.
+    pub raise_cap: Option<f32>,
+    /// `--raise-wait`.
+    pub raise_wait_days: Option<u32>,
     /// `--stretch`.
     pub stretch: Option<StretchMode>,
     /// `--beep` (`Some(true)`) / `--no-beep` (`Some(false)`).
@@ -201,6 +230,12 @@ impl SettingOverrides {
         }
         if self.max_deviation.is_some() {
             names.push("--max-deviation");
+        }
+        if self.raise_cap.is_some() {
+            names.push("--raise-cap");
+        }
+        if self.raise_wait_days.is_some() {
+            names.push("--raise-wait");
         }
         if self.stretch.is_some() {
             names.push("--stretch");
@@ -247,6 +282,8 @@ impl SettingOverrides {
         set!(a4, "--a4");
         set!(tolerance, "--tolerance");
         set!(max_deviation, "--max-deviation");
+        set!(raise_cap, "--raise-cap");
+        set!(raise_wait_days, "--raise-wait");
         set!(stretch, "--stretch");
         set!(beep, "--beep");
         set!(quick_mode, "--quick");
@@ -389,12 +426,37 @@ mod tests {
             a4: 440.0,
             tolerance: 2.0,
             max_deviation: 200.0,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             stretch: StretchMode::Railsback,
             beep: false,
             quick_mode: false,
             target_curve: None,
             profile: None,
         }
+    }
+
+    #[test]
+    fn test_older_files_get_the_pitch_raise_defaults() {
+        let mut json = serde_json::to_value(settings()).unwrap();
+        let map = json.as_object_mut().unwrap();
+        map.remove("raise_cap");
+        map.remove("raise_wait_days");
+        let read: TuningSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(read.raise_cap, 5.0);
+        assert_eq!(read.raise_wait_days, 21);
+    }
+
+    #[test]
+    fn test_raise_overrides_are_saved() {
+        let mut s = settings();
+        let overrides = SettingOverrides {
+            raise_cap: Some(10.0),
+            raise_wait_days: Some(28),
+            ..Default::default()
+        };
+        assert_eq!(overrides.apply(&mut s), vec!["--raise-cap", "--raise-wait"]);
+        assert_eq!((s.raise_cap, s.raise_wait_days), (10.0, 28));
     }
 
     #[test]

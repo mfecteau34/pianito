@@ -69,6 +69,16 @@ pub struct Args {
     #[arg(long, value_name = "CENTS", value_parser = parse_tolerance)]
     pub tolerance: Option<f32>,
 
+    /// Pitch raise: the most a note goes up in one pitch-raise session, in
+    /// cents (1-50; default 5). Saved in the tuning file.
+    #[arg(long, value_name = "CENTS", value_parser = parse_raise_cap)]
+    pub raise_cap: Option<f32>,
+
+    /// Pitch raise: days suggested between two pitch-raise sessions (1-365;
+    /// default 21). Saved in the tuning file.
+    #[arg(long = "raise-wait", value_name = "DAYS", value_parser = parse_raise_wait)]
+    pub raise_wait_days: Option<u32>,
+
     /// Tune to a target curve read from FILE instead of the stretch mode:
     /// one `note, cents` line per key (cents from equal temperament; keys
     /// left out are interpolated). See the README for the format.
@@ -100,6 +110,8 @@ impl Args {
             a4: self.a4,
             tolerance: self.tolerance,
             max_deviation: self.max_deviation,
+            raise_cap: self.raise_cap,
+            raise_wait_days: self.raise_wait_days,
             stretch: self.stretch,
             beep: match (self.beep, self.no_beep) {
                 (true, _) => Some(true),
@@ -136,6 +148,36 @@ fn parse_max_deviation(s: &str) -> Result<f32, String> {
         return Err("max deviation must be between 10 and 400 cents".to_string());
     }
     Ok(cents)
+}
+
+fn parse_raise_cap(s: &str) -> Result<f32, String> {
+    use crate::tuning::tuning_file::RAISE_CAP_RANGE;
+    let cents: f32 = s
+        .parse()
+        .map_err(|_| format!("'{}' is not a valid number", s))?;
+    if !RAISE_CAP_RANGE.contains(&cents) {
+        return Err(format!(
+            "raise cap must be between {} and {} cents",
+            RAISE_CAP_RANGE.start(),
+            RAISE_CAP_RANGE.end()
+        ));
+    }
+    Ok(cents)
+}
+
+fn parse_raise_wait(s: &str) -> Result<u32, String> {
+    use crate::tuning::tuning_file::RAISE_WAIT_RANGE;
+    let days: u32 = s
+        .parse()
+        .map_err(|_| format!("'{}' is not a whole number of days", s))?;
+    if !RAISE_WAIT_RANGE.contains(&days) {
+        return Err(format!(
+            "raise wait must be between {} and {} days",
+            RAISE_WAIT_RANGE.start(),
+            RAISE_WAIT_RANGE.end()
+        ));
+    }
+    Ok(days)
 }
 
 fn parse_tolerance(s: &str) -> Result<f32, String> {
@@ -290,6 +332,8 @@ impl Config {
             a4: self.a4,
             tolerance: self.tolerance,
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             stretch: self.stretch,
             beep: self.beep,
             quick_mode: self.default_mode == "quick",
@@ -308,6 +352,12 @@ impl Config {
             resume: args.resume,
             stretch: args.stretch.unwrap_or(self.stretch),
             max_deviation: args.max_deviation.unwrap_or(DEFAULT_MAX_DEVIATION_CENTS),
+            raise_cap: args
+                .raise_cap
+                .unwrap_or(crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS),
+            raise_wait_days: args
+                .raise_wait_days
+                .unwrap_or(crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS),
             target_curve_path: args.target_curve.clone(),
             target_curve: None,
             profile_path: args.profile.clone(),
@@ -334,6 +384,10 @@ pub struct EffectiveConfig {
     /// Readings further than this from the target, in cents, are ignored
     /// (CLI only: `--max-deviation`).
     pub max_deviation: f32,
+    /// Pitch raise: the most a note goes up in one session, in cents.
+    pub raise_cap: f32,
+    /// Pitch raise: days suggested between two sessions.
+    pub raise_wait_days: u32,
     /// `--target-curve` file, if given (CLI only). `main` loads it into
     /// [`Self::target_curve`] before the TUI starts, so a bad file is
     /// reported on the terminal instead of inside the interface.
@@ -383,6 +437,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -412,6 +468,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -436,6 +494,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -460,6 +520,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -487,6 +549,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -511,6 +575,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -538,6 +604,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -656,6 +724,8 @@ mod tests {
             stretch: None,
             max_deviation: None,
             tolerance: None,
+            raise_cap: None,
+            raise_wait_days: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -784,6 +854,41 @@ mod tests {
         };
         let effective = config.merge_with_args(&args(None, false, false));
         assert_eq!(effective.stretch, StretchMode::Profile);
+    }
+}
+
+#[cfg(test)]
+mod raise_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_to_five_cents_and_three_weeks() {
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        let effective = Config::default().merge_with_args(&args);
+        assert_eq!(effective.raise_cap, 5.0);
+        assert_eq!(effective.raise_wait_days, 21);
+    }
+
+    #[test]
+    fn parses_and_checks_the_flags() {
+        let args =
+            Args::try_parse_from(["pianito", "--raise-cap", "10", "--raise-wait", "28"]).unwrap();
+        assert_eq!(args.raise_cap, Some(10.0));
+        assert_eq!(args.raise_wait_days, Some(28));
+        let overrides = args.setting_overrides();
+        assert_eq!(overrides.names(), vec!["--raise-cap", "--raise-wait"]);
+        for bad in ["0", "60", "abc"] {
+            assert!(
+                Args::try_parse_from(["pianito", "--raise-cap", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in ["0", "400", "2.5"] {
+            assert!(
+                Args::try_parse_from(["pianito", "--raise-wait", bad]).is_err(),
+                "{bad}"
+            );
+        }
     }
 }
 

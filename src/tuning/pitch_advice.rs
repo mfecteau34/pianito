@@ -20,8 +20,6 @@ const TREBLE_MIDI: std::ops::RangeInclusive<u8> = 84..=103;
 const MIN_CENTER_NOTES: usize = 12;
 /// Fewest measured notes in the treble range for it to count.
 const MIN_TREBLE_NOTES: usize = 5;
-/// A raise above this, on any note, calls for a pitch-raise pass first.
-pub const PITCH_RAISE_CENTS: f32 = 20.0;
 
 /// Each measured note's deviation from its target at a reference A4.
 #[derive(Debug, Clone)]
@@ -41,8 +39,8 @@ pub struct Impact {
     pub raised_over_2: usize,
     /// Notes to raise by more than 5 cents.
     pub raised_over_5: usize,
-    /// Notes to raise by more than [`PITCH_RAISE_CENTS`].
-    pub raised_over_pitch_raise: usize,
+    /// Notes to raise by more than the pitch-raise cap.
+    pub raised_over_cap: usize,
     /// Largest raise: (MIDI, cents), when any note goes up.
     pub max_raise: Option<(u8, f32)>,
     /// Notes to lower by more than 5 cents.
@@ -126,14 +124,15 @@ impl PitchAdvice {
         Some(((a4 * 10.0) + 1e-3).floor() / 10.0)
     }
 
-    /// What tuning every measured note to its target at `a4` asks.
-    pub fn impact(&self, a4: f32) -> Impact {
+    /// What tuning every measured note to its target at `a4` asks;
+    /// `raise_cap`: the pitch-raise cap (cents).
+    pub fn impact(&self, a4: f32, raise_cap: f32) -> Impact {
         let shift = 1200.0 * (a4 / self.reference_a4).log2();
         let mut impact = Impact {
             measured: self.deviations.len(),
             raised_over_2: 0,
             raised_over_5: 0,
-            raised_over_pitch_raise: 0,
+            raised_over_cap: 0,
             max_raise: None,
             lowered_over_5: 0,
         };
@@ -146,8 +145,8 @@ impl PitchAdvice {
             if change > 5.0 {
                 impact.raised_over_5 += 1;
             }
-            if change > PITCH_RAISE_CENTS {
-                impact.raised_over_pitch_raise += 1;
+            if change > raise_cap {
+                impact.raised_over_cap += 1;
             }
             if change < -5.0 {
                 impact.lowered_over_5 += 1;
@@ -190,7 +189,7 @@ mod tests {
     fn test_in_tune_piano_keeps_the_reference() {
         let advice = PitchAdvice::new(&profile(|_| 0.0), 440.0, et);
         assert_eq!(advice.recommended_a4(), Some(440.0));
-        let impact = advice.impact(440.0);
+        let impact = advice.impact(440.0, 20.0);
         assert_eq!(impact.measured, 88);
         assert_eq!(impact.raised_over_2, 0);
         assert_eq!(impact.max_raise, None);
@@ -201,11 +200,11 @@ mod tests {
         // 10 c flat everywhere: 440 * 2^(-10/1200) = 437.46 -> 437.4.
         let advice = PitchAdvice::new(&profile(|_| -10.0), 440.0, et);
         assert_eq!(advice.recommended_a4(), Some(437.4));
-        let at_440 = advice.impact(440.0);
+        let at_440 = advice.impact(440.0, 20.0);
         assert_eq!(at_440.raised_over_5, 88);
         let max = at_440.max_raise.unwrap();
         assert!((max.1 - 10.0).abs() < 0.01);
-        let at_rec = advice.impact(437.4);
+        let at_rec = advice.impact(437.4, 20.0);
         assert_eq!(at_rec.raised_over_2, 0, "rounded down: nothing goes up");
     }
 
@@ -229,8 +228,8 @@ mod tests {
             et,
         );
         assert_eq!(advice.pitch_center(), Some(0.0));
-        let impact = advice.impact(440.0);
-        assert!(impact.raised_over_pitch_raise > 0, "{impact:?}");
+        let impact = advice.impact(440.0, 20.0);
+        assert!(impact.raised_over_cap > 0, "{impact:?}");
     }
 
     #[test]

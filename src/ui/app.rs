@@ -23,7 +23,7 @@ use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     files::{FileEntry, FilesAction},
     mode_select::SelectedMode,
-    raise_plan::{RaiseChoice, RaisePlanScreen, RAISE_CAP_CENTS},
+    raise_plan::{RaiseChoice, RaisePlanScreen},
     A4AdviceAction, A4AdviceScreen, CalibrationScreen, CompleteScreen, FilesScreen,
     ModeSelectScreen, ProfilingScreen, TuningScreen,
 };
@@ -99,6 +99,10 @@ pub struct App {
     /// ringing after a confirm or skip, sits ~100 c away and would pin the
     /// needle in the red until it decays.
     max_deviation: f32,
+    /// Pitch raise: the most a note goes up in one session (cents).
+    raise_cap: f32,
+    /// Pitch raise: days suggested between two sessions.
+    raise_wait_days: u32,
     /// Since when confident readings have been landing beyond
     /// `max_deviation` without one inside it (`None` while readings count).
     out_of_range_since: Option<Instant>,
@@ -215,6 +219,8 @@ impl App {
             configured_a4: 440.0,
             tolerance: crate::config::DEFAULT_TOLERANCE_CENTS,
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
             beep_enabled: false,
@@ -292,6 +298,8 @@ impl App {
         app.configured_a4 = config.a4;
         app.tolerance = config.tolerance;
         app.max_deviation = config.max_deviation;
+        app.raise_cap = config.raise_cap;
+        app.raise_wait_days = config.raise_wait_days;
         app.beep_enabled = config.beep;
         app.default_mode = if config.quick_mode {
             SelectedMode::QuickTune
@@ -691,6 +699,8 @@ impl App {
             resume: false,
             stretch: settings.stretch,
             max_deviation: settings.max_deviation,
+            raise_cap: settings.raise_cap,
+            raise_wait_days: settings.raise_wait_days,
             target_curve_path: settings
                 .target_curve
                 .as_ref()
@@ -1438,7 +1448,7 @@ impl App {
     }
 
     /// The pitch-raise screen, if the loaded profile has a note more than
-    /// [`RAISE_CAP_CENTS`] below its final target (at the configured A4).
+    /// the pitch-raise cap below its final target (at the configured A4).
     fn raise_plan_screen(&self) -> Option<RaisePlanScreen> {
         let profile = self.profile.as_ref()?;
         let temperament = Temperament::with_a4(self.configured_a4);
@@ -1449,10 +1459,16 @@ impl App {
                 None => base,
             }
         };
-        let impact =
-            PitchAdvice::new(profile, self.configured_a4, target).impact(self.configured_a4);
-        RaisePlanScreen::needed(&impact)
-            .then(|| RaisePlanScreen::new(impact, self.days_since_last_raise()))
+        let impact = PitchAdvice::new(profile, self.configured_a4, target)
+            .impact(self.configured_a4, self.raise_cap);
+        RaisePlanScreen::needed(&impact, self.raise_cap).then(|| {
+            RaisePlanScreen::new(
+                impact,
+                self.days_since_last_raise(),
+                self.raise_cap,
+                self.raise_wait_days,
+            )
+        })
     }
 
     /// Days since the open tuning file's last pitch-raise session.
@@ -1485,7 +1501,7 @@ impl App {
             }
             RaiseChoice::Raise => {
                 self.raise_plan = None;
-                self.next_raise_cap = Some(RAISE_CAP_CENTS);
+                self.next_raise_cap = Some(self.raise_cap);
                 self.begin_session(mode);
                 self.next_raise_cap = None;
             }
@@ -1949,7 +1965,9 @@ impl App {
                     self.target_for_midi(midi)
                 });
                 let name = profile.name().unwrap_or_else(|| profile.default_name());
-                self.a4_advice = Some(A4AdviceScreen::new(advice, measured, &name));
+                self.a4_advice = Some(
+                    A4AdviceScreen::new(advice, measured, &name).with_raise_cap(self.raise_cap),
+                );
                 self.state = AppState::A4Advice;
             }
             match save_error {
@@ -2324,7 +2342,8 @@ impl App {
             .is_some_and(|f| f.session().raise_cap.is_some())
         {
             let max_left = self.raise_left.iter().map(|&(_, c)| c).fold(0.0, f32::max);
-            complete = complete.with_raise_summary(self.raise_left.len(), max_left);
+            complete =
+                complete.with_raise_summary(self.raise_left.len(), max_left, self.raise_wait_days);
         }
         self.complete = Some(complete);
         self.state = AppState::Complete;
@@ -2574,6 +2593,15 @@ impl App {
                 "--max-deviation",
                 format!("{:.0} c", self.max_deviation),
             ),
+            (
+                "Pitch raise",
+                "--raise-cap",
+                format!(
+                    "at most {:.1} c a session, {} apart",
+                    self.raise_cap,
+                    crate::ui::screens::raise_plan::wait_text(self.raise_wait_days)
+                ),
+            ),
             ("Stretch", "--stretch", stretch),
             ("Target curve", "--target-curve", target_curve),
             ("Profile", "--profile", profile),
@@ -2609,6 +2637,8 @@ mod tests {
             resume: false,
             stretch: StretchMode::Railsback,
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             target_curve_path: None,
             target_curve: None,
             profile_path: None,
@@ -4155,6 +4185,8 @@ mod tests {
     fn test_wider_max_deviation_accepts_a_badly_out_of_tune_note() {
         let config = EffectiveConfig {
             max_deviation: 400.0,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             target_curve_path: None,
             target_curve: None,
             ..test_config(440.0)
@@ -4220,6 +4252,8 @@ mod tuning_file_tests {
             a4: 440.0,
             tolerance: 2.0,
             max_deviation: 200.0,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             stretch: StretchMode::Railsback,
             beep: false,
             quick_mode: false,
@@ -4665,8 +4699,8 @@ mod tuning_file_tests {
         app.handle_key(KeyCode::Esc);
         assert_eq!(app.state(), AppState::ModeSelect, "Back");
 
-        // Within the cap: no pitch-raise screen.
-        let mut app = flat_app(-15.0);
+        // Within the cap (5 c by default): no pitch-raise screen.
+        let mut app = flat_app(-4.0);
         app.handle_key(KeyCode::Enter);
         assert_eq!(app.state(), AppState::Tuning);
         assert_eq!(app.flow.as_ref().unwrap().session().raise_cap, None);
@@ -4680,7 +4714,7 @@ mod tuning_file_tests {
         let id = app.current_file.as_ref().unwrap().id.clone();
         let mut last = Session::new(TuningMode::Profile, 440.0);
         last.tuning_file_id = Some(id);
-        last.raise_cap = Some(RAISE_CAP_CENTS);
+        last.raise_cap = Some(app.raise_cap);
         last.updated_at = chrono::Utc::now() - chrono::Duration::days(10);
         app.test_sessions = vec![last];
         assert_eq!(app.days_since_last_raise(), Some(10));
@@ -4714,10 +4748,7 @@ mod tuning_file_tests {
         app.handle_key(KeyCode::Enter); // pitch-raise screen
         app.handle_key(KeyCode::Enter); // pitch-raise session
         assert_eq!(app.state(), AppState::Tuning);
-        assert_eq!(
-            app.flow.as_ref().unwrap().session().raise_cap,
-            Some(RAISE_CAP_CENTS)
-        );
+        assert_eq!(app.flow.as_ref().unwrap().session().raise_cap, Some(5.0));
         // First note of the order: skip a muting step if there is one.
         while app.tuning.as_ref().unwrap().shows_mute_level() {
             app.handle_key(KeyCode::Char(' '));
@@ -4742,10 +4773,10 @@ mod tuning_file_tests {
         let tuning = app.tuning.as_ref().unwrap();
         assert!(!tuning.awaits_start_pitch());
         let raised = 1200.0 * (tuning.target_freq() / start).log2();
-        assert!((raised - RAISE_CAP_CENTS).abs() < 0.1, "{raised}");
-        assert!((tuning.raise_remaining().unwrap() - 40.0).abs() < 0.1);
+        assert!((raised - 5.0).abs() < 0.1, "{raised}");
+        assert!((tuning.raise_remaining().unwrap() - 55.0).abs() < 0.1);
 
-        // In tune at the session target: green, and 40 c left.
+        // In tune at the session target: green, and 55 c left.
         let target = tuning.target_freq();
         app.update_pitch(target, 0.9);
         let index = app.flow.as_ref().unwrap().current_note_index();
@@ -4754,7 +4785,7 @@ mod tuning_file_tests {
             app.handle_key(KeyCode::Char(' '));
         }
         assert_eq!(app.raise_left.len(), 1);
-        assert!((app.raise_left[0].1 - 40.0).abs() < 0.1);
+        assert!((app.raise_left[0].1 - 55.0).abs() < 0.1);
     }
 
     #[test]
@@ -4869,6 +4900,7 @@ mod tuning_file_tests {
             profile.record_note(midi, freq, 0.0);
         }
         app.profile = Some(profile);
+        app.raise_cap = 20.0; // D6 is 9 c flat: no pitch raise
         app.mode_select.select(SelectedMode::WorstFirst);
         app.handle_key(KeyCode::Enter);
         assert_eq!(app.state(), AppState::Tuning);

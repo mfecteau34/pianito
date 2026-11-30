@@ -1,5 +1,6 @@
 //! Form to edit a tuning file's settings: A4, tolerance, max deviation,
-//! stretch mode, beep, default mode, target curve file and profile.
+//! stretch mode, beep, default mode, target curve file, profile, and the
+//! pitch-raise cap and wait.
 //!
 //! Numbers and the curve path are typed; the others are choices cycled
 //! with ←/→ (or Space). Saving checks every value and returns the new
@@ -16,7 +17,9 @@ use ratatui::{
 
 use crate::tuning::profile::validate_profile_name;
 use crate::tuning::stretch::StretchMode;
-use crate::tuning::tuning_file::{ProfileRef, StoredCurve, TuningSettings};
+use crate::tuning::tuning_file::{
+    ProfileRef, StoredCurve, TuningSettings, RAISE_CAP_RANGE, RAISE_WAIT_RANGE,
+};
 use crate::ui::screens::files::TextField;
 use crate::ui::theme::Theme;
 
@@ -60,7 +63,7 @@ impl ProfileChoice {
     }
 }
 
-const FIELDS: usize = 8;
+const FIELDS: usize = 10;
 const A4: usize = 0;
 const TOLERANCE: usize = 1;
 const MAX_DEVIATION: usize = 2;
@@ -68,7 +71,9 @@ const STRETCH: usize = 3;
 const BEEP: usize = 4;
 const MODE: usize = 5;
 const CURVE: usize = 6;
-const PROFILE: usize = 7;
+const RAISE_CAP: usize = 7;
+const RAISE_WAIT: usize = 8;
+const PROFILE: usize = 9;
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -86,6 +91,8 @@ pub struct SettingsForm {
     curve: TextField,
     profiles: Vec<ProfileChoice>,
     profile: usize,
+    raise_cap: TextField,
+    raise_wait: TextField,
     /// The selected profile's name being typed (`R` on the profile field).
     renaming: Option<TextField>,
     focus: usize,
@@ -166,6 +173,8 @@ impl SettingsForm {
             ),
             profiles,
             profile,
+            raise_cap: TextField::new(&number(settings.raise_cap), false),
+            raise_wait: TextField::new(&settings.raise_wait_days.to_string(), false),
             renaming: None,
             focus: 0,
             error: None,
@@ -195,6 +204,8 @@ impl SettingsForm {
             TOLERANCE => Some(&mut self.tolerance),
             MAX_DEVIATION => Some(&mut self.max_deviation),
             CURVE => Some(&mut self.curve),
+            RAISE_CAP => Some(&mut self.raise_cap),
+            RAISE_WAIT => Some(&mut self.raise_wait),
             _ => None,
         }
     }
@@ -327,6 +338,19 @@ impl SettingsForm {
         let a4 = Self::parse(&self.a4, "A4", A4_RANGE)?;
         let tolerance = Self::parse(&self.tolerance, "Tolerance", TOLERANCE_RANGE)?;
         let max_deviation = Self::parse(&self.max_deviation, "Max deviation", MAX_DEVIATION_RANGE)?;
+        let raise_cap = Self::parse(&self.raise_cap, "Pitch-raise cap", RAISE_CAP_RANGE)?;
+        let wait_text = self.raise_wait.text().trim();
+        let raise_wait_days = wait_text
+            .parse::<u32>()
+            .ok()
+            .filter(|d| RAISE_WAIT_RANGE.contains(d))
+            .ok_or_else(|| {
+                format!(
+                    "Pitch-raise wait must be a whole number of days, {} to {}",
+                    RAISE_WAIT_RANGE.start(),
+                    RAISE_WAIT_RANGE.end()
+                )
+            })?;
         let path = self.curve.text().trim();
         let target_curve = if path.is_empty() {
             None
@@ -349,6 +373,8 @@ impl SettingsForm {
             a4,
             tolerance,
             max_deviation,
+            raise_cap,
+            raise_wait_days,
             stretch: STRETCH_MODES[self.stretch],
             beep: self.beep,
             quick_mode: self.quick_mode,
@@ -365,6 +391,8 @@ impl SettingsForm {
             STRETCH => "railsback: generic. register / wide / profile: fitted from the profile (tuning needs one).",
             BEEP => "Beep once when a string enters the in-tune zone.",
             MODE => "Mode preselected in the menu.",
+            RAISE_CAP => "Pitch raise: the most a note goes up in one session, in cents (1-50; 5 is gentle on old strings).",
+            RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
             _ if self.renaming.is_some() => "New name, at most 28 characters. [Enter] OK  [Esc] Cancel (renamed when saved).",
             _ => "The piano's profile: register, wide and profile fit their curve from it. [R] Rename.",
@@ -393,7 +421,7 @@ fn expand_home(path: &str) -> String {
 impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
-        let height = 18u16.min(area.height);
+        let height = 20u16.min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -441,6 +469,12 @@ impl Widget for &SettingsForm {
                 }),
             ),
             ("Target curve file", Some(&self.curve), String::new()),
+            ("Pitch-raise cap (c)", Some(&self.raise_cap), String::new()),
+            (
+                "Pitch-raise wait (d)",
+                Some(&self.raise_wait),
+                String::new(),
+            ),
             (
                 "Profile",
                 self.renaming.as_ref(),
@@ -545,6 +579,8 @@ mod tests {
             a4: 440.0,
             tolerance: 2.0,
             max_deviation: 80.0,
+            raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
+            raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             stretch: StretchMode::Register,
             beep: false,
             quick_mode: false,
@@ -610,6 +646,33 @@ mod tests {
         clear_and_type(&mut form, "abc");
         assert_eq!(form.handle_key(save()), None);
         assert!(form.error.as_deref().unwrap().contains("not a number"));
+    }
+
+    #[test]
+    fn test_pitch_raise_cap_and_wait() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for _ in 0..RAISE_CAP {
+            form.handle_key(key(KeyCode::Down));
+        }
+        clear_and_type(&mut form, "10");
+        form.handle_key(key(KeyCode::Down));
+        clear_and_type(&mut form, "28");
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert_eq!(saved.raise_cap, 10.0);
+        assert_eq!(saved.raise_wait_days, 28);
+
+        clear_and_type(&mut form, "2.5");
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("whole number of days"));
+        clear_and_type(&mut form, "21");
+        form.handle_key(key(KeyCode::Up));
+        clear_and_type(&mut form, "60");
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form.error.as_deref().unwrap().contains("between 1 and 50"));
     }
 
     #[test]
@@ -772,6 +835,9 @@ mod tests {
             "Concert Pitch",
             "retouche-5c.csv",
             "◀ none ▶",
+            "Pitch-raise cap (c)",
+            "Pitch-raise wait (d)",
+            "21",
             "[Ctrl+S] Save",
         ] {
             assert!(text.contains(s), "{s} missing:\n{text}");

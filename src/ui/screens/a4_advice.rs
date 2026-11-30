@@ -15,8 +15,9 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Widget, Wrap},
 };
 
-use crate::tuning::pitch_advice::{note_name, PitchAdvice, PITCH_RAISE_CENTS};
+use crate::tuning::pitch_advice::{note_name, PitchAdvice};
 use crate::tuning::profile::{validate_profile_name, PROFILE_NAME_MAX};
+use crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS;
 use crate::ui::screens::file_settings::A4_RANGE;
 use crate::ui::screens::files::TextField;
 use crate::ui::theme::Theme;
@@ -48,6 +49,8 @@ pub struct A4AdviceScreen {
     name_focused: bool,
     /// Notes measured in the profile.
     measured: usize,
+    /// Pitch-raise cap (cents): notes raised more need pitch-raise sessions.
+    raise_cap: f32,
     error: Option<String>,
 }
 
@@ -65,8 +68,15 @@ impl A4AdviceScreen {
             advice,
             recommended,
             measured,
+            raise_cap: DEFAULT_RAISE_CAP_CENTS,
             error: None,
         }
+    }
+
+    /// With the tuning file's pitch-raise cap (cents).
+    pub fn with_raise_cap(mut self, cap: f32) -> Self {
+        self.raise_cap = cap;
+        self
     }
 
     /// The recommendation, if the profile allowed one.
@@ -250,7 +260,7 @@ impl Widget for &A4AdviceScreen {
 
         match self.value() {
             Ok(a4) => {
-                let impact = self.advice.impact(a4);
+                let impact = self.advice.impact(a4, self.raise_cap);
                 lines.push(Line::from(Span::styled(
                     format!("Tuning to A4 = {} Hz:", format_a4(a4)),
                     Theme::muted(),
@@ -267,11 +277,11 @@ impl Widget for &A4AdviceScreen {
                     "  lowered more than 5 c: {} notes",
                     impact.lowered_over_5
                 )));
-                if impact.raised_over_pitch_raise > 0 {
+                if impact.raised_over_cap > 0 {
                     lines.push(Line::from(Span::styled(
                         format!(
                             "  {} notes go up more than {:.0} c: Worst Notes First will offer a pitch-raise session.",
-                            impact.raised_over_pitch_raise, PITCH_RAISE_CENTS
+                            impact.raised_over_cap, self.raise_cap
                         ),
                         Theme::warning(),
                     )));

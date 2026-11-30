@@ -112,9 +112,9 @@ const RIGHT_COLUMN: &[(&str, &[(&str, &str)])] = &[
 /// CLI flags aren't keybindings, but the issue calls out that they belong
 /// on the same reference surface as the mode-dependent keys.
 const CLI_FLAGS: &str = "CLI flags (pianito --help): --a4 --stretch --profile --target-curve \
-    --tolerance --max-deviation --beep --quick --resume, and --no-beep --no-quick \
-    --no-target-curve --no-profile: for a new file, or the one named with --tuning-file. Subcommands: analyze, \
-    reference, history, reset. Values in use: O.";
+    --tolerance --max-deviation --raise-cap --raise-wait --beep --quick --resume, \
+    --no-beep/-quick/-target-curve/-profile: for a new file, or --tuning-file. Subcommands: \
+    analyze, reference, history, reset. Values in use: O.";
 
 impl Widget for &HelpOverlay {
     fn render(self, area: Rect, buf: &mut Buffer) {
@@ -257,6 +257,8 @@ mod tests {
             "--target-curve",
             "--tolerance",
             "--max-deviation",
+            "--raise-cap",
+            "--raise-wait",
             "--beep",
             "--quick",
             "--resume",

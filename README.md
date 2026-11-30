@@ -172,6 +172,12 @@ Flags:
   needle in the red. Raise it, up to 400, for strings more than 2 semitones
   off their targets; the search widens to match. If readings keep being
   ignored for 2 s, the status line says so.
+- `--raise-cap <CENTS>` (default 5, range 1-50) is the most a note goes up
+  in one pitch-raise session (see below). 5 is gentle on old strings, which
+  break at their friction points (pin, agraffe, bridge pins) rather than
+  from the tension itself; a sound modern piano can take 20.
+- `--raise-wait <DAYS>` (default 21, range 1-365) is the wait suggested
+  between two pitch-raise sessions.
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
   `--stretch` (in Concert Pitch and Worst Notes First sessions).
   Use it to follow another tuner's computed targets or a technician's record.
@@ -211,8 +217,8 @@ changes nothing) and a link to the piano's profile.
   not offered). `Esc` in the menu goes back to the list.
 - `S` (in the list, or in the menu of the open file) edits the settings:
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
-  target-curve file (type a path; a copy is kept; empty for none) and the
-  profile (pick a saved one with `←/→`). Numbers are checked against the
+  target-curve file (type a path; a copy is kept; empty for none), the
+  pitch-raise cap and wait, and the profile (pick a saved one with `←/→`). Numbers are checked against the
   same ranges as the options. From the menu, the new settings apply at once.
 - Options given on the command line only go into a **new** tuning file
   created at start, or into the file named with `--tuning-file NAME` (they
@@ -342,7 +348,8 @@ treble sits lower), rounded down to 0.1 Hz, so the fewest strings go up -
 strings break while being raised. While editing the value, the screen
 shows what it asks: notes raised by more than 2 and 5 cents, the largest
 raise, notes lowered by more than 5 cents, and a pitch-raise warning when
-a note must go up more than 20 cents. `Ctrl+S` (or `F2`) uses the value and
+a note must go up more than the pitch-raise cap (`--raise-cap`, 5 cents by
+default). `Ctrl+S` (or `F2`) uses the value and
 saves it in the tuning file; `Esc` keeps the current A4.
 
 The menu preselects Profile Piano while no profile is loaded (otherwise
@@ -368,16 +375,18 @@ key's deviation, or the check's, interpolated - rather than around its
 target, so a piano far off pitch (beyond `--max-deviation`) can still be
 profiled. Deviations are still recorded against the targets.
 
-Pitch raise: when the loaded profile has a note more than 20 cents below
-its final target, Worst Notes First and Concert Pitch first offer a
-pitch-raise session. In it, each note is read once before the pin is
-turned (its start pitch), then goes up at most 20 cents (straight to its
-final target if closer); the needle and the green zone follow that
-session target, and a line shows how far the final target still is. The
-end screen counts the notes left below their final target and suggests
-waiting about 3 weeks, then profiling again. Nothing is planned or stored
-between sessions; the pitch-raise screen only warns if this tuning file's
-last pitch-raise session is less than 3 weeks old.
+Pitch raise: when the loaded profile has a note more than the pitch-raise
+cap below its final target (`--raise-cap`, or "Pitch-raise cap" in the
+settings screen; 5 cents by default), Worst Notes First and Concert Pitch
+first offer a pitch-raise session. In it, each note is read once before
+the pin is turned (its start pitch), then goes up at most the cap
+(straight to its final target if closer); the needle and the green zone
+follow that session target, and a line shows how far the final target
+still is. The end screen counts the notes left below their final target
+and suggests waiting (`--raise-wait`, 21 days by default), then profiling
+again. Nothing is planned or stored between sessions; the pitch-raise
+screen only warns if this tuning file's last pitch-raise session is more
+recent than that wait.
 
 On the profiling screen: `Space` confirms the current note, `B` goes back,
 `S` skips a note, `Esc` goes back to the menu (the notes measured so far
