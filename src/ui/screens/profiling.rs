@@ -119,6 +119,18 @@ impl ProfilingScreen {
     pub fn start_pitch_check(&mut self) {
         self.pitch_check = Some(0);
         self.check_offsets.clear();
+        self.profile.pitch_check.clear();
+    }
+
+    /// Continue `profile`, a profiling stopped midway: at the key after the
+    /// last one measured, without the pitch check (its offsets, kept in the
+    /// profile, still guide the search).
+    pub fn resume(profile: PianoProfile) -> Self {
+        let mut screen = Self::new();
+        screen.current_note_idx = profile.resume_index();
+        screen.check_offsets = profile.pitch_check.clone();
+        screen.profile = profile;
+        screen
     }
 
     /// Leave the pitch check without measuring (as if every check note
@@ -219,8 +231,9 @@ impl ProfilingScreen {
         } else {
             self.expected_offset()
         };
-        self.check_offsets
-            .push((PITCH_CHECK_MIDI[step], fold_octaves(raw, around)));
+        let offset = (PITCH_CHECK_MIDI[step], fold_octaves(raw, around));
+        self.check_offsets.push(offset);
+        self.profile.pitch_check.push(offset);
         self.next_check(step);
         true
     }
@@ -1398,6 +1411,31 @@ mod tests {
         assert!((screen.expected_offset() + 150.0).abs() < 0.01);
         screen.profile.record_note(56, 200.0, -120.0); // G#3 measured
         assert_eq!(screen.expected_offset(), -120.0);
+    }
+
+    #[test]
+    fn test_resume_continues_after_the_last_measured_key() {
+        let mut profile = PianoProfile::new();
+        profile.record_note(21, 27.5, 0.0);
+        profile.record_note(24, 32.7, -3.0); // C1, index 3
+        profile.pitch_check = vec![(69, -40.0), (45, -45.0)];
+        let screen = ProfilingScreen::resume(profile);
+        assert_eq!(screen.current_note_idx(), 4, "C#1, after C1");
+        assert!(!screen.is_checking_pitch());
+        assert_eq!(screen.check_offsets(), &[(69, -40.0), (45, -45.0)]);
+        assert_eq!(screen.expected_offset(), -3.0, "around the previous key");
+        assert_eq!(screen.progress().0, 4);
+    }
+
+    #[test]
+    fn test_pitch_check_offsets_are_kept_in_the_profile() {
+        let mut screen = ProfilingScreen::new();
+        screen.start_pitch_check();
+        screen.set_target_freq(440.0);
+        screen.update(440.0 * 2f32.powf(-30.0 / 1200.0), -30.0, 0.9);
+        screen.confirm_note();
+        assert_eq!(screen.profile().pitch_check.len(), 1);
+        assert!((screen.profile().pitch_check[0].1 + 30.0).abs() < 0.01);
     }
 
     #[test]

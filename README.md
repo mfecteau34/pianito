@@ -359,6 +359,17 @@ loaded and linked; the notes measured so far are left in a new, partial
 profile file that is neither loaded nor linked, and marked "partial" in
 the settings screen's profile list.
 
+**Resume profiling**: while the open tuning file's most recently changed
+profile is such an unfinished one (with at least one note), the menu
+offers "Resume profiling" (after "Resume tuning", if any; preselected when
+no profile is loaded and no tuning is to resume). It reopens that profile
+at the key after the last one measured (keys skipped before stay
+skipped), without the pitch check: its offsets are kept in the profile,
+and the keys are read at the profile's own A4. The end is the same (A4 and
+name screen, the name prefilled). If the last note is more than 7 days
+old, the entry warns that the piano may have moved since. A newer
+finished profile replaces it: nothing is offered then.
+
 Then pianito goes back to the menu, with Worst Notes First selected: a
 profile can be taken (or retaken) without committing to tune. Worst Notes
 First tunes from the loaded profile (the one just made, the tuning file's,

@@ -118,16 +118,31 @@ impl From<SelectedMode> for TuningMode {
     }
 }
 
+/// A menu entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// "Resume tuning".
+    ResumeTuning,
+    /// "Resume profiling".
+    ResumeProfiling,
+    /// A mode.
+    Mode(SelectedMode),
+}
+
 /// Mode selection screen.
 pub struct ModeSelectScreen {
+    /// The mode last selected (the selection when `focus` is `None`).
     selected: SelectedMode,
+    /// A resume entry selected instead of a mode.
+    focus: Option<Entry>,
     /// Configured A4 reference, shown in the Concert Pitch entry.
     a4: f32,
     /// One-line summary of the open tuning file's unfinished tuning: adds
     /// a "Resume tuning" entry at the top of the menu.
     resume: Option<String>,
-    /// Whether that entry is the selected one.
-    resume_selected: bool,
+    /// One-line summary of a profiling stopped midway: adds a "Resume
+    /// profiling" entry (after "Resume tuning").
+    resume_profiling: Option<String>,
     /// Name of the open tuning file, shown in the title.
     file_name: Option<String>,
     /// Whether a profile is loaded (Worst Notes First's description).
@@ -140,8 +155,9 @@ impl ModeSelectScreen {
         Self {
             selected: SelectedMode::default(),
             a4: 440.0,
+            focus: None,
             resume: None,
-            resume_selected: false,
+            resume_profiling: None,
             file_name: None,
             has_profile: false,
         }
@@ -155,13 +171,71 @@ impl ModeSelectScreen {
     /// Offer (`Some(summary)`) or withdraw the "Resume tuning" entry. When
     /// offered it is preselected: it is what an unfinished tuning wants.
     pub fn set_resume(&mut self, resume: Option<String>) {
-        self.resume_selected = resume.is_some();
         self.resume = resume;
+        if self.resume.is_some() {
+            self.focus = Some(Entry::ResumeTuning);
+        }
     }
 
     /// Whether "Resume tuning" is the selected entry.
     pub fn is_resume_selected(&self) -> bool {
-        self.resume_selected && self.resume.is_some()
+        self.focused() == Entry::ResumeTuning
+    }
+
+    /// Offer (`Some(summary)`) or withdraw the "Resume profiling" entry
+    /// (not selected: see [`Self::select_resume_profiling`]).
+    pub fn set_resume_profiling(&mut self, summary: Option<String>) {
+        self.resume_profiling = summary;
+    }
+
+    /// Select "Resume profiling", if offered.
+    pub fn select_resume_profiling(&mut self) {
+        if self.resume_profiling.is_some() {
+            self.focus = Some(Entry::ResumeProfiling);
+        }
+    }
+
+    /// Whether "Resume profiling" is the selected entry.
+    pub fn is_resume_profiling_selected(&self) -> bool {
+        self.focused() == Entry::ResumeProfiling
+    }
+
+    /// The entries, in order: the resumes offered, then the modes.
+    fn entries(&self) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        if self.resume.is_some() {
+            entries.push(Entry::ResumeTuning);
+        }
+        if self.resume_profiling.is_some() {
+            entries.push(Entry::ResumeProfiling);
+        }
+        entries.extend(SelectedMode::ALL.iter().map(|&m| Entry::Mode(m)));
+        entries
+    }
+
+    /// The selected entry.
+    fn focused(&self) -> Entry {
+        match self.focus {
+            Some(entry) if self.entries().contains(&entry) => entry,
+            _ => Entry::Mode(self.selected),
+        }
+    }
+
+    /// Move the selection by `step` entries (wrapping).
+    fn move_by(&mut self, step: isize) {
+        let entries = self.entries();
+        let n = entries.len() as isize;
+        let i = entries
+            .iter()
+            .position(|&e| e == self.focused())
+            .unwrap_or(0) as isize;
+        match entries[(i + step).rem_euclid(n) as usize] {
+            Entry::Mode(mode) => {
+                self.selected = mode;
+                self.focus = None;
+            }
+            other => self.focus = Some(other),
+        }
     }
 
     /// Name of the open tuning file, for the title.
@@ -182,46 +256,18 @@ impl ModeSelectScreen {
     /// Preselect a mode (used to honor the configured default mode).
     pub fn select(&mut self, mode: SelectedMode) {
         self.selected = mode;
-        self.resume_selected = false;
+        self.focus = None;
     }
 
-    /// Select the next entry ("Resume tuning", when offered, sits before
-    /// the first mode; the list wraps).
+    /// Select the next entry (the resumes, when offered, sit before the
+    /// first mode; the list wraps).
     pub fn next(&mut self) {
-        if self.is_resume_selected() {
-            self.resume_selected = false;
-            self.selected = SelectedMode::ALL[0];
-            return;
-        }
-        let i = self.position();
-        if i + 1 == SelectedMode::ALL.len() && self.resume.is_some() {
-            self.resume_selected = true;
-        }
-        self.selected = SelectedMode::ALL[(i + 1) % SelectedMode::ALL.len()];
+        self.move_by(1);
     }
 
     /// Select the previous entry.
     pub fn prev(&mut self) {
-        let last = SelectedMode::ALL.len() - 1;
-        if self.is_resume_selected() {
-            self.resume_selected = false;
-            self.selected = SelectedMode::ALL[last];
-            return;
-        }
-        let i = self.position();
-        if i == 0 && self.resume.is_some() {
-            self.resume_selected = true;
-            return;
-        }
-        self.selected = SelectedMode::ALL[(i + last) % SelectedMode::ALL.len()];
-    }
-
-    /// Index of the selected mode in [`SelectedMode::ALL`].
-    fn position(&self) -> usize {
-        SelectedMode::ALL
-            .iter()
-            .position(|&m| m == self.selected)
-            .unwrap_or(0)
+        self.move_by(-1);
     }
 }
 
@@ -255,21 +301,35 @@ impl Widget for &ModeSelectScreen {
         // Entries: "Resume tuning" first when offered, then the modes.
         // Each: title, description, one-line description, selected.
         let mut entries: Vec<(String, String, String, bool)> = Vec::new();
-        if let Some(summary) = &self.resume {
-            entries.push((
-                "Resume tuning".to_string(),
-                summary.clone(),
-                summary.clone(),
-                self.is_resume_selected(),
-            ));
-        }
-        for mode in SelectedMode::ALL {
-            entries.push((
-                mode.title(self.a4),
-                mode.description(self.a4, self.has_profile),
-                mode.short_description(self.a4, self.has_profile),
-                !self.is_resume_selected() && mode == self.selected,
-            ));
+        let focused = self.focused();
+        for entry in self.entries() {
+            let selected = entry == focused;
+            entries.push(match entry {
+                Entry::ResumeTuning => {
+                    let summary = self.resume.clone().unwrap_or_default();
+                    (
+                        "Resume tuning".to_string(),
+                        summary.clone(),
+                        summary,
+                        selected,
+                    )
+                }
+                Entry::ResumeProfiling => {
+                    let summary = self.resume_profiling.clone().unwrap_or_default();
+                    (
+                        "Resume profiling".to_string(),
+                        summary.clone(),
+                        summary,
+                        selected,
+                    )
+                }
+                Entry::Mode(mode) => (
+                    mode.title(self.a4),
+                    mode.description(self.a4, self.has_profile),
+                    mode.short_description(self.a4, self.has_profile),
+                    selected,
+                ),
+            });
         }
         let n = entries.len() as u16;
 
@@ -284,10 +344,12 @@ impl Widget for &ModeSelectScreen {
             (5, 0, 0),
             (4, 1, 1),
             (4, 0, 0),
+            // Title and short description on one line.
+            (3, 0, 0),
         ]
         .into_iter()
         .find(|&(h, g, s)| n * h + (n - 1) * g + s <= available)
-        .unwrap_or((4, 0, 0));
+        .unwrap_or((3, 0, 0));
         let chunks = Layout::vertical([
             Constraint::Length(1),      // Title
             Constraint::Length(spacer), // Spacer
@@ -363,7 +425,7 @@ fn render_mode_option(
     let inner = block.inner(area);
     block.render(area, buf);
 
-    if inner.height < 2 {
+    if inner.height < 1 {
         return;
     }
 
@@ -375,6 +437,17 @@ fn render_mode_option(
         &title_line,
         title_style.add_modifier(Modifier::BOLD),
     );
+    // One row only: the short description after the title.
+    if inner.height == 1 {
+        let used = title_line.chars().count() + 3;
+        let width = (inner.width as usize).saturating_sub(used);
+        if width > 4 {
+            if let Some(line) = wrap_words(short, width, 1).first() {
+                buf.set_string(inner.x + used as u16, inner.y, line, Theme::muted());
+            }
+        }
+        return;
+    }
 
     // Description, word-wrapped over the lines left under the title; the
     // one-line version when it doesn't fit, cut with "…" only if even that
@@ -477,6 +550,43 @@ mod tests {
             SelectedMode::ConcertPitch.title(440.0),
             "Concert Pitch (A4 = 440 Hz)"
         );
+    }
+
+    #[test]
+    fn test_both_resumes_fit_and_navigate() {
+        let mut screen = ModeSelectScreen::new();
+        screen.set_resume(Some("Concert Pitch, note C5, 30/88 done".into()));
+        screen.set_resume_profiling(Some("Moitié: 10/88 measured, continues at G1.".into()));
+        assert!(screen.is_resume_selected(), "resume tuning first");
+        screen.next();
+        assert!(screen.is_resume_profiling_selected());
+        screen.next();
+        assert_eq!(screen.selected(), SelectedMode::ALL[0]);
+        assert!(!screen.is_resume_profiling_selected());
+        screen.prev();
+        assert!(screen.is_resume_profiling_selected());
+        screen.select_resume_profiling();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        screen.render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for entry in [
+            "Resume tuning",
+            "Resume profiling",
+            "Profile Piano",
+            "Quick Tune",
+        ] {
+            assert!(text.contains(entry), "{entry} missing:\n{text}");
+        }
+        screen.set_resume_profiling(None);
+        assert!(!screen.is_resume_profiling_selected(), "withdrawn");
     }
 
     #[test]

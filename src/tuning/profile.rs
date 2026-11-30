@@ -105,6 +105,11 @@ pub struct PianoProfile {
     /// profiles saved before this field existed: see [`Self::is_partial`].
     #[serde(default)]
     pub finished: Option<bool>,
+    /// The pitch check's offsets, (MIDI, cents): A4, A2, A5 as measured
+    /// before the keys. Kept so a resumed profiling searches the keys
+    /// around them, as the first run did.
+    #[serde(default)]
+    pub pitch_check: Vec<(u8, f32)>,
     /// The file this profile was loaded from, or will be saved to. Not
     /// stored: a profile's name is its file name (see [`Self::name`]).
     #[serde(skip)]
@@ -150,6 +155,7 @@ impl PianoProfile {
             notes: vec![None; NOTE_COUNT],
             created_at: now,
             finished: Some(false),
+            pitch_check: Vec::new(),
             path: None,
         }
     }
@@ -198,6 +204,37 @@ impl PianoProfile {
     }
 
     /// Mark the profiling as having reached C8.
+    /// When this profile last changed: its newest note, else its creation.
+    pub fn last_activity(&self) -> DateTime<Utc> {
+        self.notes
+            .iter()
+            .flatten()
+            .map(|n| n.timestamp)
+            .chain(std::iter::once(self.created_at))
+            .max()
+            .unwrap_or(self.created_at)
+    }
+
+    /// Where a resumed profiling continues: the key after the last one
+    /// measured (keys skipped before it stay skipped).
+    pub fn resume_index(&self) -> usize {
+        self.notes
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| (i + 1).min(NOTE_COUNT - 1))
+    }
+
+    /// The profile a Profile Piano stopped midway left in `profiles`: the
+    /// most recently changed one, if it is unfinished (`finished` false,
+    /// not a profile from before that field) and has a note. A newer
+    /// finished profile replaces it: nothing to resume then.
+    pub fn resumable(profiles: &[PianoProfile]) -> Option<&PianoProfile> {
+        profiles
+            .iter()
+            .max_by_key(|p| p.last_activity())
+            .filter(|p| p.finished == Some(false) && p.progress().0 > 0)
+    }
+
     pub fn mark_finished(&mut self) {
         self.finished = Some(true);
     }

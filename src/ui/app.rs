@@ -184,6 +184,9 @@ pub struct App {
     current_file: Option<TuningFile>,
     /// The open file's unfinished session, offered as "Resume tuning".
     resumable: Option<Session>,
+    /// The open file's profile left by a Profile Piano stopped midway,
+    /// offered as "Resume profiling".
+    resumable_profile: Option<PianoProfile>,
     /// The settings form was opened from the menu: go back to it after.
     settings_from_menu: bool,
     /// Sessions to look in instead of the user's saved ones (tests only).
@@ -247,6 +250,7 @@ impl App {
             base_settings: None,
             current_file: None,
             resumable: None,
+            resumable_profile: None,
             settings_from_menu: false,
             #[cfg(test)]
             test_sessions: Vec::new(),
@@ -752,6 +756,75 @@ impl App {
         self.resumable = Session::latest_unfinished_for(&sessions, &id).cloned();
         self.mode_select
             .set_resume(self.resumable.as_ref().map(Self::session_summary));
+        self.resumable_profile = self
+            .profiles_folder()
+            .and_then(|dir| PianoProfile::list_in(&dir).ok())
+            .and_then(|all| PianoProfile::resumable(&all).cloned());
+        self.mode_select.set_resume_profiling(
+            self.resumable_profile
+                .as_ref()
+                .map(|p| Self::profiling_summary(p, chrono::Utc::now())),
+        );
+        // No profile yet, nothing to tune: continuing the profile comes
+        // first.
+        if self.resumable.is_none() && self.profile.is_none() {
+            self.mode_select.select_resume_profiling();
+        }
+    }
+
+    /// A profile older than this (since its last note) may no longer
+    /// match the piano: humidity and season move it.
+    const RESUME_PROFILE_WARN_DAYS: i64 = 7;
+
+    /// "Resume profiling" entry text for `profile`.
+    fn profiling_summary(profile: &PianoProfile, now: chrono::DateTime<chrono::Utc>) -> String {
+        let name = profile.name().unwrap_or_else(|| profile.default_name());
+        let measured = profile.progress().0;
+        let next = PianoProfile::note_at(profile.resume_index())
+            .map(|n| n.display_name())
+            .unwrap_or_default();
+        let days = (now - profile.last_activity()).num_days();
+        let mut text = format!("{}: {}/88 measured, continues at {}.", name, measured, next);
+        if days > Self::RESUME_PROFILE_WARN_DAYS {
+            text.push_str(&format!(
+                " Last note {} days ago: the piano may have moved since; Profile Piano again is safer.",
+                days
+            ));
+        }
+        text
+    }
+
+    /// Continue the profiling stopped midway ("Resume profiling").
+    fn resume_profiling(&mut self) {
+        let Some(profile) = self.resumable_profile.take() else {
+            return;
+        };
+        // The keys measured so far were read against this A4: the rest
+        // must be too.
+        let a4 = if profile.a4_reference > 0.0 {
+            profile.a4_reference
+        } else {
+            self.configured_a4
+        };
+        self.temperament = Temperament::with_a4(a4);
+        let mut profiling = ProfilingScreen::resume(profile);
+        profiling.set_tolerance(self.tolerance);
+        profiling.set_show_target(!self.targets_wait_for_profile());
+        let measured = profiling.profile().progress().0;
+        let next = profiling.current_note().display_name();
+        self.profiling = Some(profiling);
+        self.state = AppState::Profiling;
+        self.sync_profiling_target();
+        self.status.upsert(
+            StatusId::ResumeWarning,
+            format!(
+                "Profiling resumed at {} ({}/88 already measured)",
+                next, measured
+            ),
+            Severity::Info,
+            Some(Duration::from_secs(8)),
+            Instant::now(),
+        );
     }
 
     /// The file selected in the list.
@@ -1337,6 +1410,8 @@ impl App {
                     if let Some(session) = self.resumable.clone() {
                         self.resume_session(session);
                     }
+                } else if self.mode_select.is_resume_profiling_selected() {
+                    self.resume_profiling();
                 } else {
                     self.start_session();
                 }
@@ -1637,7 +1712,7 @@ impl App {
                     self.status.upsert(
                         StatusId::ResumeWarning,
                         format!(
-                            "Profiling stopped ({}/88 notes, kept in the profiles folder, not loaded)",
+                            "Profiling stopped ({}/88 notes kept): Resume profiling continues it",
                             measured
                         ),
                         Severity::Info,
@@ -4667,6 +4742,83 @@ mod tuning_file_tests {
         assert!(app.profile.is_none(), "unloaded");
         let saved = &TuningFileStore::at(dir.path()).list().0[0];
         assert_eq!(saved.settings.profile, None, "unlinked");
+    }
+
+    /// A tuning file and, in its profiles folder, a profile stopped
+    /// midway (`notes` measured from A0) `days_old` days ago.
+    fn app_with_partial_profile(notes: usize, days_old: i64) -> (TempDir, TempDir, App) {
+        let dir = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let file = TuningFile::new("A", "", base());
+        store.save(&file).unwrap();
+        let mut profile = PianoProfile::new();
+        profile.set_a4_reference(440.0);
+        for i in 0..notes {
+            profile.record_note(21 + i as u8, 27.5 * 2f32.powf(i as f32 / 12.0), -20.0);
+        }
+        let when = chrono::Utc::now() - chrono::Duration::days(days_old);
+        profile.created_at = when;
+        for note in profile.notes.iter_mut().flatten() {
+            note.timestamp = when;
+        }
+        profile.pitch_check = vec![(69, -20.0)];
+        let folder = PianoProfile::dir_for_tuning_file_in(root.path(), &file.file_name());
+        profile.path = Some(folder.join("Moitié.json"));
+        profile.save().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.profiles_root = Some(root.path().to_path_buf());
+        app.open_file(file);
+        (dir, root, app)
+    }
+
+    #[test]
+    fn test_profiling_stopped_midway_is_offered_and_resumed() {
+        let (_dir, _root, mut app) = app_with_partial_profile(10, 0);
+        assert!(
+            app.mode_select.is_resume_profiling_selected(),
+            "preselected"
+        );
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(&app.mode_select, area, &mut buf);
+        let text: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol().to_string())
+            .collect();
+        assert!(text.contains("Resume profiling"), "{text}");
+        assert!(text.contains("10/88 measured"), "{text}");
+        assert!(!text.contains("days ago"), "{text}");
+
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Profiling);
+        let profiling = app.profiling.as_ref().unwrap();
+        assert!(!profiling.is_checking_pitch(), "no pitch check again");
+        assert_eq!(profiling.current_note_idx(), 10, "after the last measured");
+        assert_eq!(profiling.profile().progress().0, 10);
+        assert_eq!(profiling.profile().name().as_deref(), Some("Moitié"));
+        assert_eq!(profiling.check_offsets(), &[(69, -20.0)]);
+    }
+
+    #[test]
+    fn test_old_profiling_warns_and_finished_one_is_not_offered() {
+        let (_dir, _root, app) = app_with_partial_profile(10, 9);
+        let summary =
+            App::profiling_summary(app.resumable_profile.as_ref().unwrap(), chrono::Utc::now());
+        assert!(summary.contains("9 days ago"), "{summary}");
+
+        // A newer finished profile replaces it.
+        let (_dir, root, mut app) = app_with_partial_profile(10, 1);
+        let file = app.current_file.clone().unwrap();
+        let mut done = PianoProfile::new();
+        done.record_note(69, 440.0, 0.0);
+        done.mark_finished();
+        let folder = PianoProfile::dir_for_tuning_file_in(root.path(), &file.file_name());
+        done.path = Some(folder.join("Complet.json"));
+        done.save().unwrap();
+        app.open_file(file);
+        assert!(app.resumable_profile.is_none());
+        assert!(!app.mode_select.is_resume_profiling_selected());
     }
 
     #[test]
