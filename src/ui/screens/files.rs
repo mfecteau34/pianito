@@ -54,6 +54,8 @@ pub enum FilesAction {
         settings: crate::tuning::tuning_file::TuningSettings,
         /// Profiles to rename: (current link, new name).
         renames: Vec<(crate::tuning::tuning_file::ProfileRef, String)>,
+        /// Profiles to delete.
+        deletions: Vec<crate::tuning::tuning_file::ProfileRef>,
     },
     /// The settings form was closed without saving.
     SettingsCancelled,
@@ -345,11 +347,13 @@ impl FilesScreen {
                     None => FilesAction::None,
                     Some(Ok(settings)) => {
                         let renames = form.renames();
+                        let deletions = form.deletions();
                         self.mode = Mode::Browse;
                         FilesAction::SaveSettings {
                             index,
                             settings,
                             renames,
+                            deletions,
                         }
                     }
                     Some(Err(())) => {

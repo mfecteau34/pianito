@@ -319,6 +319,23 @@ impl Piano {
         col.saturating_sub(width / 2).min(cells.len() - width)
     }
 
+    /// Screen column (from the left of a `width`-wide area) of every key
+    /// visible there, as rendered (scrolled to keep the current key in
+    /// view): `(key index, column)`. For labels drawn under the keyboard.
+    pub fn key_columns(&self, width: u16) -> Vec<(usize, u16)> {
+        let cells = self.build_cells();
+        let offset = self.scroll_offset(&cells, width as usize);
+        let shown = cells.len().saturating_sub(offset).min(width as usize);
+        cells[offset..offset + shown]
+            .iter()
+            .enumerate()
+            .filter_map(|(col, cell)| match *cell {
+                Cell::White(i) | Cell::Black(i) => Some((i, col as u16)),
+                Cell::Edge => None,
+            })
+            .collect()
+    }
+
     /// Check if a key is "on" (highlighted, has deviation, or current).
     fn is_on(&self, index: usize) -> bool {
         self.highlighted.contains(&index)
@@ -378,6 +395,18 @@ impl Widget for Piano {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_key_columns_follow_the_scroll() {
+        let piano = Piano::new(60, 12);
+        let cols = piano.key_columns(40);
+        assert_eq!(cols[0], (0, 1), "C after the leading edge");
+        assert_eq!(cols[5], (5, 7), "F after the E-F edge");
+        // Full keyboard in 40 columns, A4 (index 48) current: centered.
+        let full = Piano::full().current(Some(48));
+        let a4 = full.key_columns(40).into_iter().find(|&(i, _)| i == 48);
+        assert_eq!(a4.map(|(_, c)| c), Some(20));
+    }
 
     #[test]
     fn test_render_one_octave_off() {

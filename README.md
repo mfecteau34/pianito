@@ -236,7 +236,8 @@ changes nothing) and a link to the piano's profile.
   folder"); a profile's name is its file name. At the end of a profiling
   the name can be changed (default: the date and time, at most 28
   characters); in the settings screen, `R` on the Profile field renames
-  the profile (applied on save). The Profile field only offers the file's
+  the profile (applied on save), and `D` deletes it
+  (after `Y` to confirm; its file is removed on save, and the link with it). The Profile field only offers the file's
   own profiles (and the linked one if it lives elsewhere): to use another
   tuning file's profile, copy its JSON into this file's folder. A linked profile that can't be found is reported; with
   `--stretch profile`, `register` or `wide`, tuning is then refused.
@@ -370,6 +371,8 @@ new profile, not the curve the needle used while profiling (Railsback, unless
 
 Profiling starts with a pitch check: A4 (read over the whole range),
 then A2 and A5 (searched around A4's pitch); `Space` records, `S` skips.
+A keyboard under the reading shows where the requested key is (an arrow
+over its name, the C keys named C1-C8).
 Each key is then searched around where it is expected - the previous
 key's deviation, or the check's, interpolated - rather than around its
 target, so a piano far off pitch (beyond `--max-deviation`) can still be

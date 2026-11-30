@@ -95,6 +95,10 @@ pub struct SettingsForm {
     raise_wait: TextField,
     /// The selected profile's name being typed (`R` on the profile field).
     renaming: Option<TextField>,
+    /// Asking to confirm deleting the selected profile (`D`).
+    confirm_delete: bool,
+    /// Profiles to delete when the form is saved.
+    deletions: Vec<ProfileRef>,
     focus: usize,
     error: Option<String>,
 }
@@ -176,6 +180,8 @@ impl SettingsForm {
             raise_cap: TextField::new(&number(settings.raise_cap), false),
             raise_wait: TextField::new(&settings.raise_wait_days.to_string(), false),
             renaming: None,
+            confirm_delete: false,
+            deletions: Vec::new(),
             focus: 0,
             error: None,
         }
@@ -223,6 +229,17 @@ impl SettingsForm {
             .collect()
     }
 
+    /// Profiles to delete when saved (files of this tuning file's folder).
+    pub fn deletions(&self) -> Vec<ProfileRef> {
+        self.deletions.clone()
+    }
+
+    /// The selected profile's name, as shown (with a pending new name).
+    fn selected_name(&self) -> Option<&String> {
+        let choice = &self.profiles[self.profile];
+        choice.new_name.as_ref().or(choice.name.as_ref())
+    }
+
     /// Take the name being typed: checked, and not another profile's.
     fn commit_rename(&mut self) -> Result<(), String> {
         let Some(field) = &self.renaming else {
@@ -248,6 +265,17 @@ impl SettingsForm {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let save = (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S')))
             || key.code == KeyCode::F(2);
+        if self.confirm_delete {
+            self.confirm_delete = false;
+            if matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                let removed = self.profiles.remove(self.profile);
+                if let Some(reference) = removed.reference {
+                    self.deletions.push(reference);
+                }
+                self.profile = 0;
+            }
+            return None;
+        }
         if self.renaming.is_some() && !save {
             match key.code {
                 KeyCode::Enter => {
@@ -293,6 +321,17 @@ impl SettingsForm {
                     match key.code {
                         KeyCode::Left => self.cycle(false),
                         KeyCode::Right | KeyCode::Char(' ') => self.cycle(true),
+                        KeyCode::Char('d') | KeyCode::Char('D') if self.focus == PROFILE => {
+                            let choice = &self.profiles[self.profile];
+                            if choice.name.is_some() {
+                                self.confirm_delete = true;
+                            } else if choice.reference.is_some() {
+                                self.error = Some(
+                                    "Only this tuning file's own profiles can be deleted"
+                                        .to_string(),
+                                );
+                            }
+                        }
                         KeyCode::Char('r') | KeyCode::Char('R') if self.focus == PROFILE => {
                             let choice = &self.profiles[self.profile];
                             match choice.new_name.as_ref().or(choice.name.as_ref()) {
@@ -383,8 +422,14 @@ impl SettingsForm {
         })
     }
 
-    fn hint(&self) -> &'static str {
-        match self.focus {
+    fn hint(&self) -> String {
+        if self.confirm_delete {
+            return format!(
+                "Delete the profile \"{}\"? Its file is removed when you save (Ctrl+S). [Y] Yes  [any other key] No",
+                self.selected_name().map(String::as_str).unwrap_or("")
+            );
+        }
+        let hint = match self.focus {
             A4 => "Concert pitch is 440 Hz (390-500).",
             TOLERANCE => "In-tune zone either side of the target, in cents (0.5-50; 2 is a good start).",
             MAX_DEVIATION => "Readings further than this from the target are ignored (10-400; 80 keeps the previous key off the needle).",
@@ -395,8 +440,13 @@ impl SettingsForm {
             RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
             _ if self.renaming.is_some() => "New name, at most 28 characters. [Enter] OK  [Esc] Cancel (renamed when saved).",
-            _ => "The piano's profile: register, wide and profile fit their curve from it. [R] Rename.",
+            _ => "The piano's profile: register, wide and profile fit their curve from it. [R] Rename  [D] Delete.",
+        };
+        let mut hint = hint.to_string();
+        if !self.deletions.is_empty() && self.focus == PROFILE && self.renaming.is_none() {
+            hint.push_str(&format!(" {} to delete when saved.", self.deletions.len()));
         }
+        hint
     }
 }
 
@@ -531,7 +581,12 @@ impl Widget for &SettingsForm {
             inner.width - 2,
             inner.height.saturating_sub(FIELDS as u16 + 2),
         );
-        let mut lines = vec![Line::from(Span::styled(self.hint(), Theme::muted()))];
+        let hint_style = if self.confirm_delete {
+            Theme::warning()
+        } else {
+            Theme::muted()
+        };
+        let mut lines = vec![Line::from(Span::styled(self.hint(), hint_style))];
         if let Some(error) = &self.error {
             lines.push(Line::from(Span::styled(error.clone(), Theme::warning())));
         }
@@ -789,6 +844,44 @@ mod tests {
         form.handle_key(key(KeyCode::Right));
         form.handle_key(key(KeyCode::Char('r')));
         assert!(form.renaming.is_none());
+        assert!(form
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("own profiles")));
+    }
+
+    #[test]
+    fn test_delete_profile_after_confirming() {
+        let mut s = settings();
+        s.profile = named("Avant", "a").reference;
+        let mut form = SettingsForm::new("P", &s, vec![named("Avant", "a"), named("Après", "b")]);
+        form.handle_key(key(KeyCode::Up)); // Profile, "Avant" selected (linked)
+        form.handle_key(key(KeyCode::Char('d')));
+        assert!(form.hint().contains("Delete the profile \"Avant\""));
+        form.handle_key(key(KeyCode::Char('n'))); // no
+        assert!(form.deletions().is_empty());
+        assert_eq!(form.profiles.len(), 3);
+
+        form.handle_key(key(KeyCode::Char('d')));
+        form.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(
+            form.deletions(),
+            vec![named("Avant", "a").reference.unwrap()]
+        );
+        assert_eq!(form.profiles.len(), 2, "gone from the list");
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert_eq!(saved.profile, None, "link removed");
+
+        // "none" and outside profiles can't be deleted.
+        let mut outside = named("x", "o");
+        outside.name = None;
+        let mut form = SettingsForm::new("P", &settings(), vec![outside]);
+        to_profile_field(&mut form, 0);
+        form.handle_key(key(KeyCode::Char('d')));
+        assert!(!form.confirm_delete);
+        form.handle_key(key(KeyCode::Right));
+        form.handle_key(key(KeyCode::Char('d')));
+        assert!(!form.confirm_delete);
         assert!(form
             .error
             .as_deref()

@@ -506,10 +506,14 @@ impl App {
                 index,
                 mut settings,
                 renames,
+                deletions,
             } => {
                 let Some(mut file) = self.files.entries().get(index).map(|e| e.file.clone()) else {
                     return;
                 };
+                for reference in deletions {
+                    self.delete_profile_file(&reference, &mut settings);
+                }
                 for (reference, name) in renames {
                     let old = std::path::PathBuf::from(&reference.path);
                     match Self::rename_profile_file(&old, &name) {
@@ -1784,6 +1788,48 @@ impl App {
             ));
         }
         Ok(new)
+    }
+
+    /// Delete a profile's file (from the settings form). The link, if it
+    /// is `settings`'s, goes; a loaded copy is unloaded.
+    fn delete_profile_file(
+        &mut self,
+        reference: &crate::tuning::tuning_file::ProfileRef,
+        settings: &mut crate::tuning::tuning_file::TuningSettings,
+    ) {
+        let path = std::path::PathBuf::from(&reference.path);
+        if let Err(e) = std::fs::remove_file(&path) {
+            if path.exists() || !cfg!(test) {
+                self.status.upsert(
+                    StatusId::SaveError,
+                    format!("Can't delete the profile: {}", e),
+                    Severity::Warning,
+                    Some(Duration::from_secs(10)),
+                    Instant::now(),
+                );
+                return;
+            }
+        }
+        if settings
+            .profile
+            .as_ref()
+            .is_some_and(|l| l.id == reference.id)
+        {
+            settings.profile = None;
+        }
+        if self.profile.as_ref().is_some_and(|p| p.id == reference.id) {
+            self.profile = None;
+        }
+        self.status.upsert(
+            StatusId::ResumeWarning,
+            format!(
+                "Profile \"{}\" deleted",
+                path.file_stem().unwrap_or_default().to_string_lossy()
+            ),
+            Severity::Info,
+            Some(Duration::from_secs(5)),
+            Instant::now(),
+        );
     }
 
     /// After a profile file moved from `old` to `new`: every reference to
@@ -4581,6 +4627,7 @@ mod tuning_file_tests {
             index: 0,
             settings: file.settings.clone(),
             renames: vec![(link, "Après".into())],
+            deletions: vec![],
         });
         let new = old.with_file_name("Après.json");
         assert!(new.exists() && !old.exists());
@@ -4589,6 +4636,37 @@ mod tuning_file_tests {
             saved.settings.profile.as_ref().map(|p| p.path.clone()),
             Some(new.display().to_string())
         );
+    }
+
+    #[test]
+    fn test_profile_deleted_from_the_settings_unlinks_it() {
+        let dir = TempDir::new().unwrap();
+        let root = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut file = TuningFile::new("A", "", base());
+        store.save(&file).unwrap();
+        let profile = saved_profile(root.path(), &file, "Vieux");
+        let path = profile.path.clone().unwrap();
+        let link = ProfileRef {
+            path: path.display().to_string(),
+            id: profile.id.clone(),
+        };
+        file.settings.profile = Some(link.clone());
+        store.save(&file).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.profiles_root = Some(root.path().to_path_buf());
+        app.profile = Some(profile);
+
+        app.do_files_action(FilesAction::SaveSettings {
+            index: 0,
+            settings: file.settings.clone(),
+            renames: vec![],
+            deletions: vec![link],
+        });
+        assert!(!path.exists(), "file deleted");
+        assert!(app.profile.is_none(), "unloaded");
+        let saved = &TuningFileStore::at(dir.path()).list().0[0];
+        assert_eq!(saved.settings.profile, None, "unlinked");
     }
 
     #[test]
