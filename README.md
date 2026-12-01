@@ -217,14 +217,15 @@ a **copy** of the `--target-curve` file (so moving or editing the original
 changes nothing) and a link to the piano's profile.
 
 - `↑/↓` select, `Enter` open, `N` new, `E` edit the name and description,
-  `S` edit the settings, `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
+  `O` edit the settings (`S` works too), `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
   between the name and the description, `Enter` starts a new line in the
   description, `Ctrl+S` (or `F2`) saves, `Esc` cancels.
 - Opening a file restores its settings and profile, then shows the usual
   menu. If the file has an unfinished tuning, a **Resume tuning** entry
   comes first (a Worst Notes First session where nothing was tuned yet is
   not offered). `Esc` in the menu goes back to the list.
-- `S` (in the list, or in the menu of the open file) edits the settings:
+- `O` (in the list, or in the menu of the open file) edits the settings
+  (`S` works too):
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
   target-curve file (type a path; a copy is kept; empty for none), whether
   that curve is in use (off: kept in the file, the stretch mode decides), the
@@ -235,7 +236,7 @@ changes nothing) and a link to the piano's profile.
   replace its settings and are saved into it). An existing file opened from
   the list keeps its own settings: the list says so while options are
   pending, and opening the file warns that they were not applied and how
-  to apply them (restart with `--tuning-file "NAME"`, or edit with `S`).
+  to apply them (restart with `--tuning-file "NAME"`, or edit with `O`).
   Once a file is opened, the options are dropped for the rest of the run. A new file starts from the
   config file and the options given. To switch something off again:
   `--no-beep`, `--no-quick`, `--no-target-curve`, `--no-profile`.
@@ -268,10 +269,10 @@ Tuning files are JSON files in the pianito data directory
 | `Space` | Confirm current step / note |
 | `B` | Back to previous step / note |
 | `P` | Toggle piano progress display |
-| `N` / `E` / `S` / `D` | Tuning-file list: new / edit name and description / settings / delete (confirm with `Y`); `S` also in the menu |
+| `N` / `E` / `O` / `D` | Tuning-file list: new / edit name and description / settings / delete (confirm with `Y`); `O` also in the menu (`S` works too) |
 | `Ctrl+S` | Tuning-file form: save |
 | `?` | Toggle the help overlay |
-| `O` | Show the settings in use (A4, tolerance, stretch, target curve, profile, audio input...); `O` or `Esc` closes it |
+| `O` | Settings. On the tuning-file list and the menu: the settings form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the settings in use, read-only (change them from the menu); `O` or `Esc` closes it |
 | `S` | Skip current note (on the Quick Tune calibration screen: skip calibration, use the configured A4 reference) |
 | `Q` / `Esc` | Quit (progress is saved after each confirmed note); in the menu, `Esc` goes back to the tuning files |
 

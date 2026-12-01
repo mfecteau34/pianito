@@ -71,12 +71,24 @@ pub type SettingsRow = (&'static str, &'static str, String);
 /// One frame's view of the overlay.
 pub struct SettingsView<'a> {
     rows: &'a [SettingsRow],
+    /// Opened during a session: the settings are read-only here.
+    in_session: bool,
 }
 
 impl<'a> SettingsView<'a> {
     /// View over `rows`, drawn in order.
     pub fn new(rows: &'a [SettingsRow]) -> Self {
-        Self { rows }
+        Self {
+            rows,
+            in_session: false,
+        }
+    }
+
+    /// Opened during a session (profiling, tuning...): the footer says
+    /// where they are changed.
+    pub fn in_session(mut self, in_session: bool) -> Self {
+        self.in_session = in_session;
+        self
     }
 }
 
@@ -87,6 +99,9 @@ const SOURCE_WIDTH: usize = 17;
 
 /// Footer under the rows.
 const FOOTER: &str = "Set with CLI flags; saved in the tuning file.  [O] or [Esc] Close";
+/// Footer under the rows during a session.
+const SESSION_FOOTER: &str =
+    "Read-only during a session: change them from the menu (O).  [O] or [Esc] Close";
 
 /// Widest the popup gets on a large terminal.
 const MAX_POPUP_WIDTH: u16 = 110;
@@ -126,9 +141,16 @@ impl Widget for SettingsView<'_> {
 
         let footer: Vec<Line> = std::iter::once(Line::from(""))
             .chain(
-                wrap_value(FOOTER, (popup_width as usize).saturating_sub(4).max(1))
-                    .into_iter()
-                    .map(|l| Line::from(Span::styled(l, Theme::muted()))),
+                wrap_value(
+                    if self.in_session {
+                        SESSION_FOOTER
+                    } else {
+                        FOOTER
+                    },
+                    (popup_width as usize).saturating_sub(4).max(1),
+                )
+                .into_iter()
+                .map(|l| Line::from(Span::styled(l, Theme::muted()))),
             )
             .collect();
         let footer_height = footer.len() as u16;

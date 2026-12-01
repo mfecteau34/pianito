@@ -105,6 +105,9 @@ pub struct SettingsForm {
     confirm_delete: bool,
     /// Profiles to delete when the form is saved.
     deletions: Vec<ProfileRef>,
+    /// Read-only lines under the fields: what is in use (audio input,
+    /// config file...).
+    info: Vec<String>,
     focus: usize,
     error: Option<String>,
 }
@@ -190,9 +193,16 @@ impl SettingsForm {
             renaming: None,
             confirm_delete: false,
             deletions: Vec::new(),
+            info: Vec::new(),
             focus: 0,
             error: None,
         }
+    }
+
+    /// With read-only `info` lines (what is in use) under the fields.
+    pub fn with_info(mut self, info: Vec<String>) -> Self {
+        self.info = info;
+        self
     }
 
     fn cycle(&mut self, forward: bool) {
@@ -494,7 +504,11 @@ fn expand_home(path: &str) -> String {
 impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
-        let height = 22u16.min(area.height);
+        // Room for the "in use" lines when the terminal has it.
+        let wanted = 22 + (self.info.len() as u16).min(3);
+        let height = wanted
+            .min(area.height.saturating_sub(2).max(22))
+            .min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -513,7 +527,7 @@ impl Widget for &SettingsForm {
             return;
         }
 
-        let label_width = 22u16;
+        let label_width = 23u16;
         let value_x = inner.x + 1 + label_width;
         let value_width = inner.width.saturating_sub(label_width + 2);
         let choice = |text: &str| format!("◀ {} ▶", text);
@@ -623,14 +637,43 @@ impl Widget for &SettingsForm {
         if let Some(error) = &self.error {
             lines.push(Line::from(Span::styled(error.clone(), Theme::warning())));
         }
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
+        if bottom.height == 0 {
+            return;
+        }
+        // The keys on the last row, the "in use" lines just above, as many
+        // as fit under the hint.
+        let keys_y = bottom.y + bottom.height - 1;
+        buf.set_stringn(
+            bottom.x,
+            keys_y,
             "[↑/↓] Field  [←/→] Change  [Ctrl+S] Save  [Esc] Cancel",
+            bottom.width as usize,
             Theme::accent(),
-        )));
+        );
+        let hint_rows: u16 = lines
+            .iter()
+            .map(|l| (l.width() as u16).div_ceil(bottom.width.max(1)).max(1))
+            .sum();
+        let room = bottom.height.saturating_sub(1 + hint_rows + 1);
+        let shown = self.info.len().min(room as usize);
+        for (i, line) in self.info.iter().take(shown).enumerate() {
+            buf.set_stringn(
+                bottom.x,
+                keys_y - shown as u16 + i as u16,
+                line,
+                bottom.width as usize,
+                Theme::muted(),
+            );
+        }
+        let top = Rect::new(
+            bottom.x,
+            bottom.y,
+            bottom.width,
+            bottom.height.saturating_sub(1 + shown as u16),
+        );
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .render(bottom, buf);
+            .render(top, buf);
     }
 }
 
@@ -785,6 +828,7 @@ mod tests {
                 .join("\n");
             assert!(text.contains("Touch-up (c)"), "{text}");
             assert!(!text.contains("(3)"), "{text}");
+            assert!(text.contains("Pitch-raise wait (d) 21"), "{text}");
         }
     }
 

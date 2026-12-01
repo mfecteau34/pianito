@@ -299,17 +299,21 @@ impl FilesScreen {
     }
 
     /// Open the settings form for the file at `index`, with `profiles` to
-    /// choose from.
-    pub fn start_settings(&mut self, index: usize, profiles: Vec<ProfileChoice>) {
+    /// choose from and `info` (read-only lines: what is in use) under it.
+    pub fn start_settings(
+        &mut self,
+        index: usize,
+        profiles: Vec<ProfileChoice>,
+        info: Vec<String>,
+    ) {
         if let Some(entry) = self.entries.get(index) {
             self.selected = index;
             self.mode = Mode::Settings {
                 index,
-                form: Box::new(SettingsForm::new(
-                    &entry.file.name,
-                    &entry.file.settings,
-                    profiles,
-                )),
+                form: Box::new(
+                    SettingsForm::new(&entry.file.name, &entry.file.settings, profiles)
+                        .with_info(info),
+                ),
             };
         }
     }
@@ -430,7 +434,10 @@ impl FilesScreen {
                     error: None,
                 });
             }
-            KeyCode::Char('s') | KeyCode::Char('S') if n > 0 => {
+            // O (Settings, as on every screen); S still works.
+            KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char('s') | KeyCode::Char('S')
+                if n > 0 =>
+            {
                 return FilesAction::EditSettings(self.selected)
             }
             KeyCode::Char('d') | KeyCode::Char('D') | KeyCode::Delete if n > 0 => {
@@ -576,7 +583,7 @@ impl Widget for &FilesScreen {
         }
 
         Paragraph::new(Line::from(Span::styled(
-            "[↑/↓] Select  [Enter] Open  [N] New  [E] Edit name  [S] Settings  [D] Delete  [Q] Quit",
+            "[↑/↓] Select  [Enter] Open  [N] New  [E] Edit name  [O] Settings  [D] Delete  [Q] Quit",
             Theme::muted(),
         )))
         .wrap(Wrap { trim: false })

@@ -423,7 +423,7 @@ impl Widget for &ModeSelectScreen {
         // Help text at bottom
         let help_text = if self.file_name.is_some() {
             format!(
-                "{} Navigate  {} Select  [S] Settings  [Esc] Tuning files  {} Quit",
+                "{} Navigate  {} Select  [O] Settings  [Esc] Tuning files  {} Quit",
                 Shortcuts::ARROWS,
                 Shortcuts::ENTER,
                 Shortcuts::QUIT

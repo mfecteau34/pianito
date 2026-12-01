@@ -57,19 +57,19 @@ impl HelpOverlay {
 /// One row in a keybinding group: (key hint, action).
 const GLOBAL: &[(&str, &str)] = &[
     ("?", "Help (any key closes)"),
-    ("O", "Settings (O / Esc close)"),
+    ("O", "Settings (edit: list, menu)"),
 ];
 
 const FILES: &[(&str, &str)] = &[
     ("Enter", "Open the tuning file"),
-    ("N/E/S/D", "New/name/settings/delete"),
+    ("N/E/O/D", "New/name/settings/delete"),
     ("Ctrl+S", "Save the form (Tab: field)"),
 ];
 
 const MODE_SELECT: &[(&str, &str)] = &[
     ("↑/↓", "Navigate modes"),
     ("Enter", "Start or resume"),
-    ("S", "Settings of the file"),
+    ("O", "Settings of the file"),
     ("Esc", "Back to tuning files"),
     ("Q", "Quit"),
 ];

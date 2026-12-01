@@ -503,7 +503,8 @@ impl App {
             FilesAction::EditSettings(index) => {
                 let file = self.files.entries().get(index).map(|e| e.file.clone());
                 let choices = self.profile_choices(file.as_ref());
-                self.files.start_settings(index, choices);
+                let info = self.settings_info();
+                self.files.start_settings(index, choices, info);
             }
             FilesAction::SettingsCancelled => {
                 if std::mem::take(&mut self.settings_from_menu) {
@@ -655,7 +656,7 @@ impl App {
             self.status.upsert(
                 StatusId::ResumeWarning,
                 format!(
-                    "Not applied to this existing file: {}. To apply them, restart with --tuning-file \"{}\" (or press S here).",
+                    "Not applied to this existing file: {}. To apply them, restart with --tuning-file \"{}\" (or press O here).",
                     ignored.join(", "),
                     name
                 ),
@@ -1423,6 +1424,24 @@ impl App {
         if self.settings.is_open() {
             self.settings.handle_key(key);
             return;
+        }
+        // O is Settings everywhere: on the list and the menu it opens the
+        // form (S still works there); elsewhere, the read-only view.
+        if matches!(key, KeyCode::Char('o') | KeyCode::Char('O')) && !self.help.is_open() {
+            match self.state {
+                AppState::ModeSelect if self.current_file.is_some() => {
+                    self.edit_settings_from_menu();
+                    return;
+                }
+                AppState::Files if !self.files.entries().is_empty() => {
+                    let action = self
+                        .files
+                        .handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+                    self.do_files_action(action);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.help.handle_key(key) || self.settings.handle_key(key) {
             return;
@@ -2894,22 +2913,39 @@ impl App {
         }
         if self.settings.is_open() {
             let rows = self.settings_rows();
-            frame.render_widget(SettingsView::new(&rows), area);
+            let in_session = !matches!(self.state, AppState::Files | AppState::ModeSelect);
+            frame.render_widget(SettingsView::new(&rows).in_session(in_session), area);
         }
     }
 
     /// The settings overlay's rows, from the live app state.
-    fn settings_rows(&self) -> Vec<settings::SettingsRow> {
-        // Home folder shown as `~` so paths fit the overlay.
-        fn short_path(path: &std::path::Path) -> String {
-            let full = path.display().to_string();
-            match std::env::var("HOME") {
-                Ok(home) if !home.is_empty() && full.starts_with(&home) => {
-                    format!("~{}", &full[home.len()..])
-                }
-                _ => full,
-            }
+    /// Read-only lines under the settings form: what is in use that the
+    /// form doesn't set.
+    fn settings_info(&self) -> Vec<String> {
+        let input = match &self.input_device {
+            Some(name) => format!("{} @ {} Hz", name, self.sample_rate),
+            None => format!("{} Hz", self.sample_rate),
+        };
+        let mut first = format!("In use: audio input {}", input);
+        let in_use = self.temperament.a4();
+        if (in_use - self.configured_a4).abs() > 0.05 {
+            first.push_str(&format!(", A4 {:.1} Hz (calibrated)", in_use));
         }
+        let config = crate::config::Config::config_path()
+            .map(|p| short_path(&p))
+            .unwrap_or_else(|| "unknown".to_string());
+        let profiles = self
+            .profiles_folder()
+            .map(|d| short_path(&d))
+            .unwrap_or_else(|| "unknown".to_string());
+        vec![
+            first,
+            format!("Config file {}", config),
+            format!("Profiles {}", profiles),
+        ]
+    }
+
+    fn settings_rows(&self) -> Vec<settings::SettingsRow> {
         fn on_off(on: bool) -> String {
             if on { "on" } else { "off" }.to_string()
         }
@@ -3035,6 +3071,17 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `path` with the home folder shown as `~`.
+fn short_path(path: &std::path::Path) -> String {
+    let full = path.display().to_string();
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && full.starts_with(&home) => {
+            format!("~{}", &full[home.len()..])
+        }
+        _ => full,
     }
 }
 
@@ -4926,6 +4973,69 @@ mod tuning_file_tests {
 
     fn app_with(dir: &TempDir, overrides: SettingOverrides) -> App {
         App::with_tuning_files(TuningFileStore::at(dir.path()), base(), overrides)
+    }
+
+    fn render_text(app: &App, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| app.render(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_o_opens_the_settings_form_from_the_list_and_the_menu() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("Piano", "", base())).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+
+        // From the list.
+        app.handle_key_event(key(KeyCode::Char('o')));
+        assert!(app.files.is_modal(), "the form, not the read-only view");
+        assert!(!app.settings.is_open());
+        let text = render_text(&app, 80, 24);
+        assert!(text.contains("Touch-up (c)"), "{text}");
+        assert!(text.contains("[Ctrl+S] Save"), "{text}");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert!(!app.files.is_modal());
+
+        // From the menu: the form, and Esc back to the menu.
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.state(), AppState::ModeSelect);
+        app.handle_key_event(key(KeyCode::Char('o')));
+        assert!(app.files.is_modal());
+        assert!(!app.settings.is_open());
+        let text = render_text(&app, 80, 30);
+        assert!(text.contains("In use: audio input"), "{text}");
+        app.handle_key_event(key(KeyCode::Esc));
+        assert_eq!(app.state(), AppState::ModeSelect);
+    }
+
+    #[test]
+    fn test_o_during_a_session_is_read_only_and_says_where_to_change() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("Piano", "", base())).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Enter));
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.state(), AppState::Tuning);
+        app.handle_key_event(key(KeyCode::Char('o')));
+        assert!(app.settings.is_open());
+        let text = render_text(&app, 100, 30)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("change them from the menu (O)"), "{text}");
     }
 
     #[test]
