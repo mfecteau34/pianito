@@ -583,7 +583,7 @@ impl Widget for &FilesScreen {
         }
 
         Paragraph::new(Line::from(Span::styled(
-            "[↑/↓] Select  [Enter] Open  [N] New  [E] Edit name  [O] Settings  [D] Delete  [Q] Quit",
+            "[↑/↓] Select  [Enter] Open  [N] New  [E] Edit name  [D] Delete  [Q] Quit",
             Theme::muted(),
         )))
         .wrap(Wrap { trim: false })
