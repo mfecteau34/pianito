@@ -63,7 +63,7 @@ impl ProfileChoice {
     }
 }
 
-const FIELDS: usize = 10;
+const FIELDS: usize = 11;
 const A4: usize = 0;
 const TOLERANCE: usize = 1;
 const MAX_DEVIATION: usize = 2;
@@ -71,9 +71,10 @@ const STRETCH: usize = 3;
 const BEEP: usize = 4;
 const MODE: usize = 5;
 const CURVE: usize = 6;
-const RAISE_CAP: usize = 7;
-const RAISE_WAIT: usize = 8;
-const PROFILE: usize = 9;
+const CURVE_ON: usize = 7;
+const RAISE_CAP: usize = 8;
+const RAISE_WAIT: usize = 9;
+const PROFILE: usize = 10;
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -89,6 +90,9 @@ pub struct SettingsForm {
     quick_mode: bool,
     /// Path typed; the original copy's source when untouched.
     curve: TextField,
+    /// Whether the curve gives the targets (off: kept, the stretch mode
+    /// decides).
+    curve_on: bool,
     profiles: Vec<ProfileChoice>,
     profile: usize,
     raise_cap: TextField,
@@ -175,6 +179,7 @@ impl SettingsForm {
                     .unwrap_or_default(),
                 false,
             ),
+            curve_on: settings.target_curve.as_ref().is_none_or(|c| c.enabled),
             profiles,
             profile,
             raise_cap: TextField::new(&number(settings.raise_cap), false),
@@ -199,6 +204,7 @@ impl SettingsForm {
             STRETCH => self.stretch = step(self.stretch, STRETCH_MODES.len()),
             BEEP => self.beep = !self.beep,
             MODE => self.quick_mode = !self.quick_mode,
+            CURVE_ON => self.curve_on = !self.curve_on,
             PROFILE => self.profile = step(self.profile, self.profiles.len()),
             _ => {}
         }
@@ -314,8 +320,13 @@ impl SettingsForm {
                 self.error = None;
                 let is_text = self.text_field().is_some();
                 if is_text {
+                    let before = self.curve.text().to_string();
                     if let Some(field) = self.text_field() {
                         field.handle(&key);
+                    }
+                    if self.curve.text() != before {
+                        // A curve typed in is meant to be used.
+                        self.curve_on = true;
                     }
                 } else {
                     match key.code {
@@ -400,13 +411,17 @@ impl SettingsForm {
             .is_some_and(|c| c.source == path || c.source == expand_home(path))
         {
             // Untouched: keep the copy, even if the original is gone.
-            self.original.target_curve.clone()
+            self.original.target_curve.clone().map(|c| StoredCurve {
+                enabled: self.curve_on,
+                ..c
+            })
         } else {
             let expanded = expand_home(path);
-            Some(
-                StoredCurve::from_file(std::path::Path::new(&expanded))
-                    .map_err(|e| e.to_string())?,
-            )
+            Some(StoredCurve {
+                enabled: self.curve_on,
+                ..StoredCurve::from_file(std::path::Path::new(&expanded))
+                    .map_err(|e| e.to_string())?
+            })
         };
         Ok(TuningSettings {
             a4,
@@ -439,6 +454,7 @@ impl SettingsForm {
             RAISE_CAP => "Pitch raise: the most a note goes up in one session, in cents (1-50; 5 is gentle on old strings).",
             RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
+            CURVE_ON => "on: the curve gives the targets, whatever the stretch. off: kept in the file, the stretch decides.",
             _ if self.renaming.is_some() => "New name, at most 28 characters. [Enter] OK  [Esc] Cancel (renamed when saved).",
             _ => "The piano's profile: register, wide and profile fit their curve from it. [R] Rename  [D] Delete.",
         };
@@ -471,7 +487,7 @@ fn expand_home(path: &str) -> String {
 impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
-        let height = 20u16.min(area.height);
+        let height = 21u16.min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -519,6 +535,15 @@ impl Widget for &SettingsForm {
                 }),
             ),
             ("Target curve file", Some(&self.curve), String::new()),
+            (
+                "Target curve in use",
+                None,
+                if self.curve.text().trim().is_empty() {
+                    "(no curve)".to_string()
+                } else {
+                    choice(if self.curve_on { "on" } else { "off" })
+                },
+            ),
             ("Pitch-raise cap (c)", Some(&self.raise_cap), String::new()),
             (
                 "Pitch-raise wait (d)",
@@ -642,6 +667,7 @@ mod tests {
             target_curve: Some(StoredCurve {
                 source: "/gone/retouche-5c.csv".into(),
                 content: "A4, 0\n".into(),
+                enabled: true,
             }),
             profile: None,
         }
@@ -728,6 +754,28 @@ mod tests {
         clear_and_type(&mut form, "60");
         assert_eq!(form.handle_key(save()), None);
         assert!(form.error.as_deref().unwrap().contains("between 1 and 50"));
+    }
+
+    #[test]
+    fn test_curve_turned_off_is_kept() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for _ in 0..CURVE_ON {
+            form.handle_key(key(KeyCode::Down));
+        }
+        form.handle_key(key(KeyCode::Right));
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        let curve = saved.target_curve.clone().expect("kept");
+        assert!(!curve.enabled);
+        assert_eq!(curve.source, "/gone/retouche-5c.csv");
+
+        // Back on from the form.
+        let mut form = SettingsForm::new("P", &saved, vec![]);
+        for _ in 0..CURVE_ON {
+            form.handle_key(key(KeyCode::Down));
+        }
+        form.handle_key(key(KeyCode::Left));
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert!(saved.target_curve.unwrap().enabled);
     }
 
     #[test]

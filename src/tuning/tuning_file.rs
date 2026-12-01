@@ -55,6 +55,15 @@ pub struct StoredCurve {
     pub source: String,
     /// The file's text, parsed again with [`StretchCurve::from_table`].
     pub content: String,
+    /// Whether the curve gives the targets. Off: kept in the file, but the
+    /// stretch mode decides (turned back on from Review profile or the
+    /// settings).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl StoredCurve {
@@ -67,6 +76,7 @@ impl StoredCurve {
         Ok(Self {
             source: path.display().to_string(),
             content,
+            enabled: true,
         })
     }
 
@@ -537,6 +547,7 @@ mod tests {
         s.target_curve = Some(StoredCurve {
             source: "/x/a.csv".into(),
             content: "A4, 0\n".into(),
+            enabled: true,
         });
         s.profile = Some(ProfileRef {
             path: "/x/p.json".into(),
@@ -549,6 +560,13 @@ mod tests {
         };
         overrides.apply(&mut s);
         assert!(s.target_curve.is_none() && s.profile.is_none());
+    }
+
+    #[test]
+    fn test_old_stored_curve_loads_turned_on() {
+        let json = r#"{"source": "/x/a.csv", "content": "A4, 0\n"}"#;
+        let curve: StoredCurve = serde_json::from_str(json).unwrap();
+        assert!(curve.enabled);
     }
 
     #[test]

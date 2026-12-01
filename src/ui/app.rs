@@ -674,7 +674,9 @@ impl App {
         let changed = overrides.apply(&mut file.settings);
         let settings = file.settings.clone();
 
-        let target_curve = match &settings.target_curve {
+        // A curve turned off stays in the file; the stretch mode decides.
+        let active_curve = settings.target_curve.as_ref().filter(|c| c.enabled);
+        let target_curve = match active_curve {
             Some(stored) => match stored.curve() {
                 Ok(curve) => Some(curve),
                 Err(e) => {
@@ -709,10 +711,7 @@ impl App {
             max_deviation: settings.max_deviation,
             raise_cap: settings.raise_cap,
             raise_wait_days: settings.raise_wait_days,
-            target_curve_path: settings
-                .target_curve
-                .as_ref()
-                .map(|c| std::path::PathBuf::from(&c.source)),
+            target_curve_path: active_curve.map(|c| std::path::PathBuf::from(&c.source)),
             target_curve,
             profile_path: settings
                 .profile
@@ -1082,6 +1081,48 @@ impl App {
                 }
             };
         }
+    }
+
+    /// The open tuning file's target curve, on or off.
+    fn stored_curve(&self) -> Option<&crate::tuning::tuning_file::StoredCurve> {
+        self.current_file.as_ref()?.settings.target_curve.as_ref()
+    }
+
+    /// What gives the targets, for the top border: the longest text first,
+    /// then shorter ones for a narrow terminal, and the style (a curve
+    /// overriding the stretch mode stands out).
+    fn targets_badge(&self) -> (Vec<String>, ratatui::style::Style) {
+        let mode = self.stretch_mode_name();
+        if self.custom_curve.is_some() {
+            let name = self
+                .target_curve_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".to_string());
+            return (
+                vec![
+                    format!("Targets: curve {} (overrides {})", name, mode),
+                    format!("Targets: curve {}", name),
+                    format!("Curve: {}", name),
+                    "Curve".to_string(),
+                ],
+                Theme::warning(),
+            );
+        }
+        let (note, style) = match &self.stretch_error {
+            None => ("", Theme::muted()),
+            Some(_) if self.profile.is_none() => (" (needs a profile)", Theme::muted()),
+            Some(_) => (" (can't be fitted)", Theme::warning()),
+        };
+        (
+            vec![
+                format!("Targets: {}{}", mode, note),
+                format!("Targets: {}", mode),
+                mode,
+            ],
+            style,
+        )
     }
 
     /// The stretch mode as typed on the command line (`register`, ...).
@@ -2604,12 +2645,39 @@ impl App {
         let hint_width = settings::KEY_HINT.chars().count() as u16;
         // Not while typing in the tuning-file form: O and ? are text there.
         let typing = self.state == AppState::Files && self.files.is_modal();
+        let mut right_end = area.x + area.width.saturating_sub(1);
         if !typing && area.height > 2 && area.width >= hint_width + 34 {
             let hint_area = Rect::new(area.x + area.width - hint_width - 2, area.y, hint_width, 1);
             frame.render_widget(
                 Paragraph::new(settings::KEY_HINT).style(Theme::muted()),
                 hint_area,
             );
+            right_end = hint_area.x;
+        }
+
+        // Where the targets come from, always shown once a file is open:
+        // on the top border, between the title and the overlay keys.
+        if !typing && self.state != AppState::Files && area.height > 2 {
+            // The title ends at the last cell that isn't border.
+            let buf = frame.buffer_mut();
+            let title_end = (area.x + 1..right_end)
+                .rev()
+                .find(|&x| !matches!(buf[(x, area.y)].symbol(), "─" | "┐" | "╮"))
+                .map_or(area.x + 1, |x| x + 1);
+            let room = right_end.saturating_sub(title_end + 2);
+            let (variants, style) = self.targets_badge();
+            if let Some(text) = variants
+                .iter()
+                .map(|v| format!(" {} ", v))
+                .find(|v| v.chars().count() as u16 <= room)
+            {
+                let width = text.chars().count() as u16;
+                let x = right_end.saturating_sub(width + 1);
+                frame.render_widget(
+                    Paragraph::new(text).style(style),
+                    Rect::new(x, area.y, width, 1),
+                );
+            }
         }
 
         // Overlays render last so they sit on top of the screen and the
@@ -2657,7 +2725,13 @@ impl App {
 
         let target_curve = match (&self.target_curve_path, &self.custom_curve) {
             (Some(path), Some(_)) => short_path(path),
-            _ => "none".to_string(),
+            _ => match self.stored_curve() {
+                Some(stored) => format!(
+                    "{} (off: the stretch mode decides)",
+                    short_path(std::path::Path::new(&stored.source))
+                ),
+                None => "none".to_string(),
+            },
         };
 
         let profile = match &self.profile {
@@ -3871,6 +3945,54 @@ mod tests {
         }
     }
 
+    /// The top row of every main screen at `width` x 24.
+    fn top_rows(app: &mut App, width: u16) -> Vec<(AppState, String)> {
+        let states = [AppState::ModeSelect, AppState::Tuning, AppState::Profiling];
+        if app.profiling.is_none() {
+            app.profiling = Some(ProfilingScreen::new());
+        }
+        states
+            .into_iter()
+            .map(|state| {
+                app.state = state;
+                let text = screen_text(app, width, 24);
+                (state, text.lines().next().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_targets_are_named_on_every_screen() {
+        let mut app = concert_app();
+        for (state, top) in top_rows(&mut app, 80) {
+            assert!(top.contains(" Targets: railsback "), "{:?}: {}", state, top);
+            assert!(top.contains("[O] Settings"), "{:?}: {}", state, top);
+        }
+    }
+
+    #[test]
+    fn test_a_curve_overriding_the_stretch_is_named_on_every_screen() {
+        let mut config = test_config(440.0);
+        config.stretch = StretchMode::Register;
+        config.target_curve_path = Some(std::path::PathBuf::from("/x/retouche-5c.csv"));
+        config.target_curve = Some(StretchCurve::railsback_default());
+        let mut app = App::with_config(&config);
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        for (state, top) in top_rows(&mut app, 80) {
+            assert!(top.contains("retouche-5c.csv"), "{:?}: {}", state, top);
+            assert!(top.contains("[O] Settings"), "{:?}: {}", state, top);
+        }
+        for (state, top) in top_rows(&mut app, 140) {
+            assert!(
+                top.contains(" Targets: curve retouche-5c.csv (overrides register) "),
+                "{:?}: {}",
+                state,
+                top
+            );
+        }
+    }
+
     #[test]
     fn test_question_mark_toggles_overlay_from_mode_select() {
         let mut app = App::new();
@@ -4457,6 +4579,38 @@ mod tuning_file_tests {
         App::with_tuning_files(TuningFileStore::at(dir.path()), base(), overrides)
     }
 
+    #[test]
+    fn test_curve_turned_off_leaves_the_stretch_mode() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        let mut settings = base();
+        settings.stretch = StretchMode::Railsback;
+        settings.target_curve = Some(StoredCurve {
+            source: "/gone/retouche-5c.csv".into(),
+            content: "A0, -30\nA4, 0\nC8, 40\n".into(),
+            enabled: false,
+        });
+        store.save(&TuningFile::new("Piano", "", settings)).unwrap();
+
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(app.custom_curve.is_none(), "off: not used");
+        let railsback = StretchCurve::railsback_default().offset_cents(21);
+        assert!((app.stretch.as_ref().unwrap().offset_cents(21) - railsback).abs() < 1e-3);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.render(f)).unwrap();
+        let top: String = (0..80)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(top.contains("Targets: railsback"), "{top}");
+        assert!(
+            app.stored_curve().is_some_and(|c| !c.enabled),
+            "still in the file"
+        );
+    }
+
     fn create(app: &mut App, name: &str, description: &str) {
         app.handle_key_event(key(KeyCode::Char('n')));
         type_text(app, name);
@@ -4520,6 +4674,7 @@ mod tuning_file_tests {
         settings.target_curve = Some(StoredCurve {
             source: "/gone/retouche-5c.csv".into(),
             content: "A0, -30\nA4, 0\nC8, 40\n".into(),
+            enabled: true,
         });
         store.save(&TuningFile::new("Piano", "", settings)).unwrap();
 

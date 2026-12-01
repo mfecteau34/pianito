@@ -453,8 +453,17 @@ pub fn settings_summary(file: &TuningFile) -> String {
         format!("max dev. {} c", trim_number(s.max_deviation)),
     ];
     match &s.target_curve {
-        Some(curve) => parts.push(format!("curve {}", curve.source_name())),
-        None => parts.push(format!("stretch {}", stretch)),
+        Some(curve) if curve.enabled => parts.push(format!(
+            "targets: curve {} (overrides {})",
+            curve.source_name(),
+            stretch
+        )),
+        Some(curve) => parts.push(format!(
+            "targets: {} (curve {} off)",
+            stretch,
+            curve.source_name()
+        )),
+        None => parts.push(format!("targets: {}", stretch)),
     }
     if s.profile.is_some() {
         parts.push("profile".to_string());
@@ -951,7 +960,7 @@ mod tests {
             "Étude salon",
             "Série 1234",
             "unfinished tuning",
-            "stretch register",
+            "targets: register",
             "[N] New",
         ] {
             assert!(text.contains(s), "{s} missing:\n{text}");
