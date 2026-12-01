@@ -79,6 +79,12 @@ pub struct Args {
     #[arg(long = "raise-wait", value_name = "DAYS", value_parser = parse_raise_wait)]
     pub raise_wait_days: Option<u32>,
 
+    /// Worst Notes First skips the notes already within this many cents of
+    /// their target, and ends when none is left (0-50; 0 = every note;
+    /// default 3). Saved in the tuning file.
+    #[arg(long = "touch-up", value_name = "CENTS", value_parser = parse_touch_up)]
+    pub touch_up: Option<f32>,
+
     /// Tune to a target curve read from FILE instead of the stretch mode:
     /// one `note, cents` line per key (cents from equal temperament; keys
     /// left out are interpolated). See the README for the format.
@@ -112,6 +118,7 @@ impl Args {
             max_deviation: self.max_deviation,
             raise_cap: self.raise_cap,
             raise_wait_days: self.raise_wait_days,
+            touch_up: self.touch_up,
             stretch: self.stretch,
             beep: match (self.beep, self.no_beep) {
                 (true, _) => Some(true),
@@ -160,6 +167,21 @@ fn parse_raise_cap(s: &str) -> Result<f32, String> {
             "raise cap must be between {} and {} cents",
             RAISE_CAP_RANGE.start(),
             RAISE_CAP_RANGE.end()
+        ));
+    }
+    Ok(cents)
+}
+
+fn parse_touch_up(s: &str) -> Result<f32, String> {
+    use crate::tuning::tuning_file::TOUCH_UP_RANGE;
+    let cents: f32 = s
+        .parse()
+        .map_err(|_| format!("'{}' is not a valid number", s))?;
+    if !TOUCH_UP_RANGE.contains(&cents) {
+        return Err(format!(
+            "touch-up threshold must be between {} and {} cents",
+            TOUCH_UP_RANGE.start(),
+            TOUCH_UP_RANGE.end()
         ));
     }
     Ok(cents)
@@ -334,6 +356,7 @@ impl Config {
             max_deviation: DEFAULT_MAX_DEVIATION_CENTS,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stretch: self.stretch,
             beep: self.beep,
             quick_mode: self.default_mode == "quick",
@@ -358,6 +381,9 @@ impl Config {
             raise_wait_days: args
                 .raise_wait_days
                 .unwrap_or(crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS),
+            touch_up: args
+                .touch_up
+                .unwrap_or(crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS),
             target_curve_path: args.target_curve.clone(),
             target_curve: None,
             profile_path: args.profile.clone(),
@@ -388,6 +414,9 @@ pub struct EffectiveConfig {
     pub raise_cap: f32,
     /// Pitch raise: days suggested between two sessions.
     pub raise_wait_days: u32,
+    /// Worst Notes First skips the notes within this many cents of their
+    /// target (0: every note).
+    pub touch_up: f32,
     /// `--target-curve` file, if given (CLI only). `main` loads it into
     /// [`Self::target_curve`] before the TUI starts, so a bad file is
     /// reported on the terminal instead of inside the interface.
@@ -439,6 +468,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -470,6 +500,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -496,6 +527,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -522,6 +554,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -551,6 +584,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -577,6 +611,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -606,6 +641,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -726,6 +762,7 @@ mod tests {
             tolerance: None,
             raise_cap: None,
             raise_wait_days: None,
+            touch_up: None,
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -867,6 +904,21 @@ mod raise_tests {
         let effective = Config::default().merge_with_args(&args);
         assert_eq!(effective.raise_cap, 5.0);
         assert_eq!(effective.raise_wait_days, 21);
+    }
+
+    #[test]
+    fn touch_up_defaults_to_three_cents_and_is_checked() {
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        assert_eq!(Config::default().merge_with_args(&args).touch_up, 3.0);
+        let args = Args::try_parse_from(["pianito", "--touch-up", "0"]).unwrap();
+        assert_eq!(args.touch_up, Some(0.0));
+        assert_eq!(args.setting_overrides().names(), vec!["--touch-up"]);
+        for bad in ["-1", "60", "abc"] {
+            assert!(
+                Args::try_parse_from(["pianito", "--touch-up", bad]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

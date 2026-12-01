@@ -145,6 +145,27 @@ impl TuningOrder {
     /// 2. Unmeasured notes in chromatic order (unknown deviation, treated as worst)
     /// 3. Measured notes sorted by absolute cents deviation (worst first)
     pub fn from_deviations(deviations: &[Option<f32>]) -> Self {
+        Self::from_deviations_beyond(deviations, 0.0)
+    }
+
+    /// As [`Self::from_deviations`], leaving out the measured notes already
+    /// within `threshold` cents of their target (touch-up), the temperament
+    /// octave's too. Unmeasured notes stay. `threshold` 0: every note.
+    pub fn from_deviations_beyond(deviations: &[Option<f32>], threshold: f32) -> Self {
+        let close = |i: usize| {
+            deviations
+                .get(i)
+                .copied()
+                .flatten()
+                .is_some_and(|c| c.abs() < threshold)
+        };
+        let mut order = Self::from_deviations_all(deviations).order;
+        order.retain(|&i| !close(i));
+        Self { order }
+    }
+
+    /// Every note, in the order of [`Self::from_deviations`].
+    fn from_deviations_all(deviations: &[Option<f32>]) -> Self {
         let mut order = Vec::with_capacity(88);
 
         // 1. Temperament octave first (F3-F4, indices 32-44)
@@ -197,6 +218,22 @@ impl Default for TuningOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_touch_up_leaves_out_the_close_notes_but_not_the_unmeasured() {
+        let mut deviations = vec![Some(0.5f32); 88];
+        deviations[F3_INDEX + 2] = Some(-4.0); // in the temperament octave
+        deviations[80] = Some(8.0);
+        deviations[5] = None; // never measured
+        deviations[10] = Some(2.9);
+        let order = TuningOrder::from_deviations_beyond(&deviations, 3.0);
+        assert_eq!(order.indices(), &[F3_INDEX + 2, 5, 80]);
+        assert_eq!(
+            TuningOrder::from_deviations_beyond(&deviations, 0.0).len(),
+            88,
+            "0: every note"
+        );
+    }
 
     #[test]
     fn test_from_deviations_worst_first_unmeasured_ahead() {

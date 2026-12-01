@@ -789,6 +789,7 @@ mod tests {
                     max_deviation: 80.0,
                     raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
                     raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+                    touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
                     stretch: StretchMode::Register,
                     beep: false,
                     quick_mode: false,

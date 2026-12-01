@@ -104,6 +104,9 @@ pub struct App {
     raise_cap: f32,
     /// Pitch raise: days suggested between two sessions.
     raise_wait_days: u32,
+    /// Worst Notes First skips the notes within this many cents of their
+    /// target (0: every note).
+    touch_up: f32,
     /// Since when confident readings have been landing beyond
     /// `max_deviation` without one inside it (`None` while readings count).
     out_of_range_since: Option<Instant>,
@@ -225,6 +228,7 @@ impl App {
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
             beep_enabled: false,
@@ -305,6 +309,7 @@ impl App {
         app.max_deviation = config.max_deviation;
         app.raise_cap = config.raise_cap;
         app.raise_wait_days = config.raise_wait_days;
+        app.touch_up = config.touch_up;
         app.beep_enabled = config.beep;
         app.default_mode = if config.quick_mode {
             SelectedMode::QuickTune
@@ -381,7 +386,7 @@ impl App {
             // Same order the session started with: deviations from the
             // targets being tuned to (see `finish_profiling`).
             if let Some(profile) = &app.profile {
-                tuning_order = app.profile_order(profile);
+                tuning_order = app.profile_order(profile, session.touch_up.unwrap_or(0.0));
             }
         }
 
@@ -712,6 +717,7 @@ impl App {
             max_deviation: settings.max_deviation,
             raise_cap: settings.raise_cap,
             raise_wait_days: settings.raise_wait_days,
+            touch_up: settings.touch_up,
             target_curve_path: active_curve.map(|c| std::path::PathBuf::from(&c.source)),
             target_curve,
             profile_path: settings
@@ -1648,10 +1654,40 @@ impl App {
             SelectedMode::WorstFirst => {
                 self.temperament = Temperament::with_a4(self.configured_a4);
                 let tuning_order = match &self.profile {
-                    Some(profile) => self.profile_order(profile),
+                    Some(profile) => self.profile_order(profile, self.touch_up),
                     None => return,
                 };
+                if tuning_order.is_empty() {
+                    self.status.upsert(
+                        StatusId::ResumeWarning,
+                        format!(
+                            "Every note is within {} c of its target: nothing to touch up (threshold in the settings, S)",
+                            trim_cents(self.touch_up)
+                        ),
+                        Severity::Info,
+                        Some(Duration::from_secs(10)),
+                        Instant::now(),
+                    );
+                    return;
+                }
+                let count = tuning_order.len();
                 self.start_tuning(TuningMode::Profile, tuning_order);
+                if let Some(flow) = &mut self.flow {
+                    flow.session_mut().touch_up = (self.touch_up > 0.0).then_some(self.touch_up);
+                }
+                if self.touch_up > 0.0 {
+                    self.status.upsert(
+                        StatusId::ResumeWarning,
+                        format!(
+                            "Worst Notes First: {} notes beyond {} c of their target, farthest first",
+                            count,
+                            trim_cents(self.touch_up)
+                        ),
+                        Severity::Info,
+                        Some(Duration::from_secs(10)),
+                        Instant::now(),
+                    );
+                }
             }
         }
     }
@@ -2008,6 +2044,7 @@ impl App {
         A4AdviceScreen::new(advice, measured, &name)
             .with_targets(options, selected)
             .with_raise_cap(self.raise_cap)
+            .with_touch_up(self.touch_up)
     }
 
     /// The menu's profile entries follow the loaded profile.
@@ -2231,7 +2268,7 @@ impl App {
     /// Worst-first tuning order for `profile`, from each measured note's
     /// distance to the target it will now be tuned to. A note without a
     /// usable frequency falls back to the deviation it recorded.
-    fn profile_order(&self, profile: &PianoProfile) -> TuningOrder {
+    fn profile_order(&self, profile: &PianoProfile, touch_up: f32) -> TuningOrder {
         let deviations: Vec<Option<f32>> = (0..88)
             .map(|i| {
                 profile.notes.get(i).and_then(|n| n.as_ref()).map(|note| {
@@ -2244,7 +2281,7 @@ impl App {
                 })
             })
             .collect();
-        TuningOrder::from_deviations(&deviations)
+        TuningOrder::from_deviations_beyond(&deviations, touch_up)
     }
 
     /// Finish profiling: save the profile, link it to the open tuning file
@@ -2971,6 +3008,18 @@ impl App {
                     crate::ui::screens::raise_plan::wait_text(self.raise_wait_days)
                 ),
             ),
+            (
+                "Touch-up threshold",
+                "--touch-up",
+                if self.touch_up > 0.0 {
+                    format!(
+                        "Worst Notes First skips notes within {} c",
+                        trim_cents(self.touch_up)
+                    )
+                } else {
+                    "0: Worst Notes First tunes every note".to_string()
+                },
+            ),
             ("Stretch", "--stretch", stretch),
             ("Target curve", "--target-curve", target_curve),
             ("Profile", "--profile", profile),
@@ -2986,6 +3035,15 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `3`, or `2.5` when not a whole number.
+fn trim_cents(c: f32) -> String {
+    if (c - c.round()).abs() < 0.05 {
+        format!("{:.0}", c)
+    } else {
+        format!("{:.1}", c)
     }
 }
 
@@ -3008,6 +3066,7 @@ mod tests {
             max_deviation: crate::config::DEFAULT_MAX_DEVIATION_CENTS,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             target_curve_path: None,
             target_curve: None,
             profile_path: None,
@@ -3417,7 +3476,7 @@ mod tests {
             profile.record_note_with_partials(midi, freq, recorded, partials);
         }
 
-        let order = app.profile_order(&profile);
+        let order = app.profile_order(&profile, 0.0);
         assert_eq!(
             order.indices()[13],
             d6,
@@ -3467,6 +3526,7 @@ mod tests {
             max_deviation: 80.0,
             raise_cap: 5.0,
             raise_wait_days: 21,
+            touch_up: 3.0,
             stretch: StretchMode::Register,
             beep: false,
             quick_mode: false,
@@ -4768,6 +4828,7 @@ mod tests {
             max_deviation: 400.0,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             target_curve_path: None,
             target_curve: None,
             ..test_config(440.0)
@@ -4835,6 +4896,7 @@ mod tuning_file_tests {
             max_deviation: 200.0,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stretch: StretchMode::Railsback,
             beep: false,
             quick_mode: false,
@@ -5624,16 +5686,76 @@ mod tuning_file_tests {
         }
         app.profile = Some(profile);
         app.raise_cap = 20.0; // D6 is 9 c flat: no pitch raise
+        app.touch_up = 0.0; // every note
         app.mode_select.select(SelectedMode::WorstFirst);
         app.handle_key(KeyCode::Enter);
         assert_eq!(app.state(), AppState::Tuning);
         let flow = app.flow.as_mut().unwrap();
         assert_eq!(flow.session().mode, TuningMode::Profile);
+        assert_eq!(flow.session().touch_up, None);
         // The temperament octave first, then the worst note.
         for _ in 0..13 {
             flow.skip_current_note();
         }
         assert_eq!(flow.current_note().unwrap().midi, 86);
+    }
+
+    /// App with a profile where every note is on its target except
+    /// `off`: (MIDI, cents).
+    fn app_with_offsets(off: &[(u8, f32)]) -> App {
+        let mut app = App::new();
+        let mut profile = PianoProfile::new();
+        for midi in 21..=108u8 {
+            let cents = off
+                .iter()
+                .find(|(m, _)| *m == midi)
+                .map_or(0.0, |&(_, c)| c);
+            let freq = app.target_for_midi(midi) * 2f32.powf(cents / 1200.0);
+            profile.record_note(midi, freq, 0.0);
+        }
+        app.profile = Some(profile);
+        app.raise_cap = 20.0;
+        app.mode_select.select(SelectedMode::WorstFirst);
+        app
+    }
+
+    #[test]
+    fn test_touch_up_tunes_only_the_notes_beyond_the_threshold() {
+        // Default threshold 3 c: D6 (9 c flat), C4 (4 c sharp, in the
+        // temperament octave) and A0 (-3.5 c); E5 (2 c) is close enough.
+        let mut app = app_with_offsets(&[(86, -9.0), (60, 4.0), (21, -3.5), (76, 2.0)]);
+        assert_eq!(app.touch_up, 3.0);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::Tuning);
+        let flow = app.flow.as_mut().unwrap();
+        assert_eq!(flow.session().touch_up, Some(3.0), "kept for resuming");
+        assert_eq!(flow.current_note().unwrap().total_notes, 3);
+        let mut order = Vec::new();
+        while let Some(note) = flow.current_note() {
+            order.push(note.midi);
+            flow.skip_current_note();
+        }
+        assert_eq!(
+            order,
+            vec![60, 86, 21],
+            "temperament octave, then worst first"
+        );
+        assert!(app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .is_some_and(|t| t.contains("3 notes beyond 3 c")));
+    }
+
+    #[test]
+    fn test_touch_up_with_nothing_beyond_stays_on_the_menu() {
+        let mut app = app_with_offsets(&[(60, 2.5)]);
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(app.flow.is_none());
+        assert!(app
+            .status
+            .text_for(StatusId::ResumeWarning)
+            .is_some_and(|t| t.contains("nothing to touch up")));
     }
 
     fn set_tolerance_in_form(app: &mut App, value: &str) {

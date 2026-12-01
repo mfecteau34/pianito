@@ -102,6 +102,8 @@ pub struct A4AdviceScreen {
     measured: usize,
     /// Pitch-raise cap (cents): notes raised more need pitch-raise sessions.
     raise_cap: f32,
+    /// Worst Notes First's touch-up threshold (cents; 0: every note).
+    touch_up: f32,
     /// Opened from the menu (Review profile), not after a profiling.
     review: bool,
     /// A tuning in progress will resume with the values chosen.
@@ -130,6 +132,7 @@ impl A4AdviceScreen {
             focus: Field::A4,
             measured,
             raise_cap: DEFAULT_RAISE_CAP_CENTS,
+            touch_up: 0.0,
             review: false,
             tuning_in_progress: false,
             error: None,
@@ -152,6 +155,13 @@ impl A4AdviceScreen {
     /// With the tuning file's pitch-raise cap (cents).
     pub fn with_raise_cap(mut self, cap: f32) -> Self {
         self.raise_cap = cap;
+        self
+    }
+
+    /// With Worst Notes First's touch-up threshold (cents; 0: every note):
+    /// the list of the farthest notes says how many it would tune.
+    pub fn with_touch_up(mut self, cents: f32) -> Self {
+        self.touch_up = cents;
         self
     }
 
@@ -422,12 +432,25 @@ impl A4AdviceScreen {
         }
         lines.push(Line::from(moved));
 
-        // The ten notes farthest from their targets, farthest first.
+        // The ten notes farthest from their targets, farthest first; under
+        // the label, how many Worst Notes First would tune.
+        let beyond = (self.touch_up > 0.0).then(|| {
+            let n = moves
+                .iter()
+                .filter(|(_, c)| c.abs() >= self.touch_up)
+                .count();
+            format!("{} > {} c", n, format_a4(self.touch_up))
+        });
         let mut worst = moves;
         worst.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         worst.truncate(10);
         for (i, row) in worst.chunks(5).enumerate() {
-            let mut text = format!("{:<14}", if i == 0 { "Farthest off" } else { "" });
+            let label = if i == 0 {
+                "Farthest off".to_string()
+            } else {
+                beyond.clone().unwrap_or_default()
+            };
+            let mut text = format!("{:<14}", label);
             for &(midi, c) in row {
                 text.push_str(&format!("{:>12}", format!("{} {:+.1}", note_name(midi), c)));
             }
@@ -778,6 +801,9 @@ mod tests {
         let screen = A4AdviceScreen::new(PitchAdvice::new(&profile, 440.0, et), 88, "P");
         let text = render(&screen);
         assert!(text.contains("Farthest off C4 +9.0 D5 -7.0"), "{text}");
+        // With the touch-up threshold: how many Worst Notes First tunes.
+        let text = render(&screen.with_touch_up(3.0));
+        assert!(text.contains("2 > 3 c"), "{text}");
     }
 
     #[test]

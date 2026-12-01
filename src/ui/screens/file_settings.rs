@@ -18,7 +18,7 @@ use ratatui::{
 use crate::tuning::profile::validate_profile_name;
 use crate::tuning::stretch::StretchMode;
 use crate::tuning::tuning_file::{
-    ProfileRef, StoredCurve, TuningSettings, RAISE_CAP_RANGE, RAISE_WAIT_RANGE,
+    ProfileRef, StoredCurve, TuningSettings, RAISE_CAP_RANGE, RAISE_WAIT_RANGE, TOUCH_UP_RANGE,
 };
 use crate::ui::screens::files::TextField;
 use crate::ui::theme::Theme;
@@ -63,7 +63,7 @@ impl ProfileChoice {
     }
 }
 
-const FIELDS: usize = 11;
+const FIELDS: usize = 12;
 const A4: usize = 0;
 const TOLERANCE: usize = 1;
 const MAX_DEVIATION: usize = 2;
@@ -74,7 +74,8 @@ const CURVE: usize = 6;
 const CURVE_ON: usize = 7;
 const RAISE_CAP: usize = 8;
 const RAISE_WAIT: usize = 9;
-const PROFILE: usize = 10;
+const TOUCH_UP: usize = 10;
+const PROFILE: usize = 11;
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -97,6 +98,7 @@ pub struct SettingsForm {
     profile: usize,
     raise_cap: TextField,
     raise_wait: TextField,
+    touch_up: TextField,
     /// The selected profile's name being typed (`R` on the profile field).
     renaming: Option<TextField>,
     /// Asking to confirm deleting the selected profile (`D`).
@@ -184,6 +186,7 @@ impl SettingsForm {
             profile,
             raise_cap: TextField::new(&number(settings.raise_cap), false),
             raise_wait: TextField::new(&settings.raise_wait_days.to_string(), false),
+            touch_up: TextField::new(&number(settings.touch_up), false),
             renaming: None,
             confirm_delete: false,
             deletions: Vec::new(),
@@ -218,6 +221,7 @@ impl SettingsForm {
             CURVE => Some(&mut self.curve),
             RAISE_CAP => Some(&mut self.raise_cap),
             RAISE_WAIT => Some(&mut self.raise_wait),
+            TOUCH_UP => Some(&mut self.touch_up),
             _ => None,
         }
     }
@@ -401,6 +405,7 @@ impl SettingsForm {
                     RAISE_WAIT_RANGE.end()
                 )
             })?;
+        let touch_up = Self::parse(&self.touch_up, "Touch-up threshold", TOUCH_UP_RANGE)?;
         let path = self.curve.text().trim();
         let target_curve = if path.is_empty() {
             None
@@ -429,6 +434,7 @@ impl SettingsForm {
             max_deviation,
             raise_cap,
             raise_wait_days,
+            touch_up,
             stretch: STRETCH_MODES[self.stretch],
             beep: self.beep,
             quick_mode: self.quick_mode,
@@ -453,6 +459,7 @@ impl SettingsForm {
             MODE => "Mode preselected in the menu.",
             RAISE_CAP => "Pitch raise: the most a note goes up in one session, in cents (1-50; 5 is gentle on old strings).",
             RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
+            TOUCH_UP => "Worst Notes First skips the notes already this close to their target, in cents, and ends when none is left (0-50; 0 = every note).",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
             CURVE_ON => "on: the curve gives the targets, whatever the stretch. off: kept in the file, the stretch decides.",
             _ if self.renaming.is_some() => "New name, at most 28 characters. [Enter] OK  [Esc] Cancel (renamed when saved).",
@@ -487,7 +494,7 @@ fn expand_home(path: &str) -> String {
 impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
-        let height = 21u16.min(area.height);
+        let height = 22u16.min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -548,6 +555,11 @@ impl Widget for &SettingsForm {
             (
                 "Pitch-raise wait (d)",
                 Some(&self.raise_wait),
+                String::new(),
+            ),
+            (
+                "Touch-up threshold (c)",
+                Some(&self.touch_up),
                 String::new(),
             ),
             (
@@ -661,6 +673,7 @@ mod tests {
             max_deviation: 80.0,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stretch: StretchMode::Register,
             beep: false,
             quick_mode: false,
@@ -754,6 +767,19 @@ mod tests {
         clear_and_type(&mut form, "60");
         assert_eq!(form.handle_key(save()), None);
         assert!(form.error.as_deref().unwrap().contains("between 1 and 50"));
+    }
+
+    #[test]
+    fn test_touch_up_threshold() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for _ in 0..TOUCH_UP {
+            form.handle_key(key(KeyCode::Down));
+        }
+        clear_and_type(&mut form, "0");
+        assert_eq!(form.handle_key(save()).unwrap().unwrap().touch_up, 0.0);
+        clear_and_type(&mut form, "60");
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form.error.as_deref().unwrap().contains("between 0 and 50"));
     }
 
     #[test]

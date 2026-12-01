@@ -112,7 +112,7 @@ const RIGHT_COLUMN: &[(&str, &[(&str, &str)])] = &[
 /// CLI flags aren't keybindings, but the issue calls out that they belong
 /// on the same reference surface as the mode-dependent keys.
 const CLI_FLAGS: &str = "CLI flags (pianito --help): --a4 --stretch --profile --target-curve \
-    --tolerance --max-deviation --raise-cap --raise-wait --beep --quick --resume, \
+    --tolerance --max-deviation --raise-cap --raise-wait --touch-up --beep --quick --resume, \
     --no-beep/-quick/-target-curve/-profile: for a new file, or --tuning-file. Subcommands: \
     analyze, reference, history, reset. Values in use: O.";
 
@@ -259,6 +259,7 @@ mod tests {
             "--max-deviation",
             "--raise-cap",
             "--raise-wait",
+            "--touch-up",
             "--beep",
             "--quick",
             "--resume",

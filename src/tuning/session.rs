@@ -103,6 +103,11 @@ pub struct Session {
     /// a normal session, tuned to the final targets.
     #[serde(default)]
     pub raise_cap: Option<f32>,
+    /// Worst Notes First: the touch-up threshold its order left out the
+    /// notes within (cents), so resuming rebuilds the same order. `None`:
+    /// every note (and sessions saved before the threshold existed).
+    #[serde(default)]
+    pub touch_up: Option<f32>,
 }
 
 impl Session {
@@ -122,6 +127,7 @@ impl Session {
             profile_id: None,
             raise_cap: None,
             tuning_file_id: None,
+            touch_up: None,
         }
     }
 

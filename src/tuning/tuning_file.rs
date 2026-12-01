@@ -43,6 +43,16 @@ fn default_raise_cap() -> f32 {
     DEFAULT_RAISE_CAP_CENTS
 }
 
+/// Worst Notes First skips the notes within this many cents of their
+/// target (0: every note).
+pub const DEFAULT_TOUCH_UP_CENTS: f32 = 3.0;
+/// Accepted touch-up thresholds (cents).
+pub const TOUCH_UP_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
+
+fn default_touch_up() -> f32 {
+    DEFAULT_TOUCH_UP_CENTS
+}
+
 fn default_raise_wait_days() -> u32 {
     DEFAULT_RAISE_WAIT_DAYS
 }
@@ -133,6 +143,10 @@ pub struct TuningSettings {
     /// Pitch raise: days suggested between two sessions.
     #[serde(default = "default_raise_wait_days")]
     pub raise_wait_days: u32,
+    /// Worst Notes First skips the notes within this many cents of their
+    /// target (0: every note).
+    #[serde(default = "default_touch_up")]
+    pub touch_up: f32,
     /// Stretch mode.
     pub stretch: StretchMode,
     /// Lock beep.
@@ -207,6 +221,8 @@ pub struct SettingOverrides {
     pub raise_cap: Option<f32>,
     /// `--raise-wait`.
     pub raise_wait_days: Option<u32>,
+    /// `--touch-up`.
+    pub touch_up: Option<f32>,
     /// `--stretch`.
     pub stretch: Option<StretchMode>,
     /// `--beep` (`Some(true)`) / `--no-beep` (`Some(false)`).
@@ -246,6 +262,9 @@ impl SettingOverrides {
         }
         if self.raise_wait_days.is_some() {
             names.push("--raise-wait");
+        }
+        if self.touch_up.is_some() {
+            names.push("--touch-up");
         }
         if self.stretch.is_some() {
             names.push("--stretch");
@@ -294,6 +313,7 @@ impl SettingOverrides {
         set!(max_deviation, "--max-deviation");
         set!(raise_cap, "--raise-cap");
         set!(raise_wait_days, "--raise-wait");
+        set!(touch_up, "--touch-up");
         set!(stretch, "--stretch");
         set!(beep, "--beep");
         set!(quick_mode, "--quick");
@@ -438,6 +458,7 @@ mod tests {
             max_deviation: 200.0,
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
+            touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stretch: StretchMode::Railsback,
             beep: false,
             quick_mode: false,
@@ -560,6 +581,14 @@ mod tests {
         };
         overrides.apply(&mut s);
         assert!(s.target_curve.is_none() && s.profile.is_none());
+    }
+
+    #[test]
+    fn test_old_settings_load_with_the_default_touch_up() {
+        let mut value = serde_json::to_value(settings()).unwrap();
+        value.as_object_mut().unwrap().remove("touch_up");
+        let loaded: TuningSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.touch_up, DEFAULT_TOUCH_UP_CENTS);
     }
 
     #[test]

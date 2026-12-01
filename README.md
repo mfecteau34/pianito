@@ -178,6 +178,10 @@ Flags:
   from the tension itself; a sound modern piano can take 20.
 - `--raise-wait <DAYS>` (default 21, range 1-365) is the wait suggested
   between two pitch-raise sessions.
+- `--touch-up <CENTS>` (default 3, range 0-50) is the touch-up threshold:
+  Worst Notes First leaves out the notes already within that many cents of
+  their target (the temperament octave's too) and ends when none is left.
+  `0` tunes every note.
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
   `--stretch` (in Concert Pitch and Worst Notes First sessions).
   Use it to follow another tuner's computed targets or a technician's record.
@@ -224,7 +228,7 @@ changes nothing) and a link to the piano's profile.
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
   target-curve file (type a path; a copy is kept; empty for none), whether
   that curve is in use (off: kept in the file, the stretch mode decides), the
-  pitch-raise cap and wait, and the profile (pick a saved one with `←/→`). Numbers are checked against the
+  pitch-raise cap and wait, the touch-up threshold, and the profile (pick a saved one with `←/→`). Numbers are checked against the
   same ranges as the options. From the menu, the new settings apply at once.
 - Options given on the command line only go into a **new** tuning file
   created at start, or into the file named with `--tuning-file NAME` (they
@@ -400,7 +404,12 @@ Then pianito goes back to the menu, with Worst Notes First selected: a
 profile can be taken (or retaken) without committing to tune. Worst Notes
 First tunes from the loaded profile (the one just made, the tuning file's,
 or `--profile`) in a new order. The temperament octave (F3-F4) stays
-first, and the remaining notes follow worst-deviation-first. The deviation
+first, and the remaining notes follow worst-deviation-first. Notes already
+within the touch-up threshold of their target (`--touch-up`, 3 cents by
+default) are left out, so the session only tunes what needs it and ends
+by itself; the status line gives the count at the start, and Review
+profile shows it under the farthest notes (e.g. `14 > 3 c`). When nothing
+is beyond the threshold, the session doesn't start. The deviation
 is each note's distance to the target it is about to be tuned to: with
 `--stretch profile`, `register` or `wide`, that is the curve fitted from the
 new profile, not the curve the needle used while profiling (Railsback, unless
