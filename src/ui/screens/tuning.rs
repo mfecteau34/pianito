@@ -280,12 +280,15 @@ const START_READINGS: usize = 5;
 /// How long after the strike the start pitch begins to be read: the attack
 /// sounds sharp and unsteady (most in the bass, where the hammer's blow
 /// stretches the string), so only the steady part of the note counts. The
-/// treble decays fast: a short skip there.
+/// treble decays fast: a short skip there, and none from C7 up, where a
+/// struck string can fade within 0.3-0.4 s (C8 on an upright): its start
+/// pitch is read from the attack, as the top octave always was (#85).
 fn attack_skip(midi: u8) -> Duration {
     match midi {
         ..48 => Duration::from_millis(1000),
         48..84 => Duration::from_millis(600),
-        _ => Duration::from_millis(250),
+        84..96 => Duration::from_millis(250),
+        _ => Duration::ZERO,
     }
 }
 /// Their largest spread, in cents. Bass readings jitter by a few cents
@@ -1349,6 +1352,25 @@ mod tests {
         );
 
         // The treble decays fast: a short skip.
+        let mut screen = TuningScreen::new("C6", 0, 88, 1046.5, 1, 84);
+        screen.set_raise(-25.0, 10.0);
+        let c6 = 1046.5 * 2f32.powf(-25.0 / 1200.0);
+        screen.feed_start_reading(c6, t0);
+        for i in 0..START_READINGS as u64 {
+            screen.feed_start_reading(c6, t0 + Duration::from_millis(250 + 20 * i));
+        }
+        assert!(!screen.awaits_start_pitch(), "read within 0.35 s");
+
+        // From C7 up, none: C8 can fade within 0.3 s, so the start is read
+        // from the strike's first readings.
+        let mut screen = TuningScreen::new("C8", 0, 88, 4186.0, 1, 108);
+        screen.set_raise(-25.0, 10.0);
+        let c8 = 4186.0 * 2f32.powf(-25.0 / 1200.0);
+        for i in 0..START_READINGS as u64 {
+            screen.feed_start_reading(c8, t0 + Duration::from_millis(20 * i));
+        }
+        assert!(!screen.awaits_start_pitch(), "read within 0.1 s");
+
         let mut screen = TuningScreen::new("C7", 0, 88, 2093.0, 1, 96);
         screen.set_raise(-25.0, 10.0);
         let c7 = 2093.0 * 2f32.powf(-25.0 / 1200.0);
