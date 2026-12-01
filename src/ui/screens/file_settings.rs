@@ -557,11 +557,7 @@ impl Widget for &SettingsForm {
                 Some(&self.raise_wait),
                 String::new(),
             ),
-            (
-                "Touch-up threshold (c)",
-                Some(&self.touch_up),
-                String::new(),
-            ),
+            ("Touch-up (c)", Some(&self.touch_up), String::new()),
             (
                 "Profile",
                 self.renaming.as_ref(),
@@ -767,6 +763,29 @@ mod tests {
         clear_and_type(&mut form, "60");
         assert_eq!(form.handle_key(save()), None);
         assert!(form.error.as_deref().unwrap().contains("between 1 and 50"));
+    }
+
+    #[test]
+    fn test_every_label_leaves_room_for_its_value() {
+        // A label wider than its column ran into the value (issue seen
+        // with "Touch-up threshold (c)": the field was hidden under it).
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for focus in 0..FIELDS {
+            form.focus = focus;
+            let area = Rect::new(0, 0, 80, 24);
+            let mut buf = Buffer::empty(area);
+            (&form).render(area, &mut buf);
+            let text: String = (0..24)
+                .map(|y| {
+                    (0..80)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("Touch-up (c)"), "{text}");
+            assert!(!text.contains("(3)"), "{text}");
+        }
     }
 
     #[test]
