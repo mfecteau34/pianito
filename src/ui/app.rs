@@ -2504,7 +2504,7 @@ impl App {
                     let off = 1200.0 * (freq / center).log2();
                     if confidence > 0.6
                         && off.abs() <= self.max_deviation.max(200.0)
-                        && tuning.feed_start_reading(freq)
+                        && tuning.feed_start_reading(freq, Instant::now())
                     {
                         if let Some(flow) = &mut self.flow {
                             flow.rearm_beep_latch();
@@ -5662,6 +5662,12 @@ mod tuning_file_tests {
         app.handle_key(KeyCode::Char(' '));
         assert!(app.tuning.as_ref().unwrap().awaits_start_pitch());
 
+        // The attack first (left out), then the steady part.
+        app.update_pitch(start, 0.9);
+        app.tuning
+            .as_mut()
+            .unwrap()
+            .backdate_strike(Duration::from_secs(2));
         for _ in 0..5 {
             app.update_pitch(start, 0.9);
         }

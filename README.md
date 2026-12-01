@@ -430,7 +430,9 @@ Pitch raise: when the loaded profile has a note more than the pitch-raise
 cap below its final target (`--raise-cap`, or "Pitch-raise cap" in the
 settings screen; 5 cents by default), Worst Notes First and Concert Pitch
 first offer a pitch-raise session. In it, each note is read once before
-the pin is turned (its start pitch), then goes up at most the cap
+the pin is turned (its start pitch, read on the steady part of the note:
+the attack, sharp and unsteady, is skipped - 1 s below C3, 0.6 s up to B5,
+0.25 s in the treble), then goes up at most the cap
 (straight to its final target if closer); the needle and the green zone
 follow that session target, and a line shows how far the final target
 still is. The end screen counts the notes left below their final target

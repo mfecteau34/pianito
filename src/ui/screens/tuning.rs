@@ -276,6 +276,18 @@ pub struct TuningScreen {
 
 /// Readings that must agree for the start pitch to be taken.
 const START_READINGS: usize = 5;
+
+/// How long after the strike the start pitch begins to be read: the attack
+/// sounds sharp and unsteady (most in the bass, where the hammer's blow
+/// stretches the string), so only the steady part of the note counts. The
+/// treble decays fast: a short skip there.
+fn attack_skip(midi: u8) -> Duration {
+    match midi {
+        ..48 => Duration::from_millis(1000),
+        48..84 => Duration::from_millis(600),
+        _ => Duration::from_millis(250),
+    }
+}
 /// Their largest spread, in cents.
 const START_SPREAD_CENTS: f32 = 2.0;
 
@@ -293,8 +305,12 @@ struct RaiseNote {
     /// Where the start pitch is searched: `final_target` moved by the
     /// note's deviation in the profile.
     expected: f32,
-    /// Latest readings while waiting for the start pitch.
+    /// Latest readings while waiting for the start pitch (after the
+    /// attack).
     readings: Vec<f32>,
+    /// When the strike being read began (its first reading); reset by
+    /// silence.
+    strike_started: Option<Instant>,
     /// The start pitch, once read.
     start: Option<f32>,
 }
@@ -361,6 +377,7 @@ impl TuningScreen {
             cap,
             expected: final_target * 2f32.powf(expected_cents / 1200.0),
             readings: Vec::new(),
+            strike_started: None,
             start: None,
         });
     }
@@ -380,15 +397,21 @@ impl TuningScreen {
         }
     }
 
-    /// A reading while the start pitch is being read. Once
-    /// [`START_READINGS`] agree, the start is their median and the
+    /// A reading (at `now`) while the start pitch is being read. The
+    /// strike's attack is left out (see [`attack_skip`]); once
+    /// [`START_READINGS`] after it agree, the start is their median and the
     /// session's target is set from it. Returns `true` then.
-    pub fn feed_start_reading(&mut self, freq: f32) -> bool {
+    pub fn feed_start_reading(&mut self, freq: f32, now: Instant) -> bool {
         self.detected_freq = Some(freq);
+        let skip = attack_skip(self.chromatic_index as u8 + 21);
         let Some(raise) = &mut self.raise else {
             return false;
         };
         if raise.start.is_some() {
+            return false;
+        }
+        let started = *raise.strike_started.get_or_insert(now);
+        if now.saturating_duration_since(started) < skip {
             return false;
         }
         raise.readings.push(freq);
@@ -434,14 +457,15 @@ impl TuningScreen {
         let raise = self.raise.as_ref()?;
         Some(match raise.start {
             None => match self.detected_freq {
-                Some(f) => format!(
-                    "Pitch raise: strike once, don't turn the pin yet. Start pitch: {:.2} Hz...",
-                    f
-                ),
-                None => {
-                    "Pitch raise: strike once, don't turn the pin yet (reading the start pitch)"
+                Some(_) if raise.readings.is_empty() => {
+                    "Pitch raise: let it ring, don't turn the pin (skipping the attack)..."
                         .to_string()
                 }
+                Some(f) => format!(
+                    "Pitch raise: let it ring, don't turn the pin. Start pitch: {:.2} Hz...",
+                    f
+                ),
+                None => "Pitch raise: strike once, let it ring; don't turn the pin yet".to_string(),
             },
             Some(start) => {
                 let remaining = cents_between(raise.final_target, self.target_freq).max(0.0);
@@ -512,6 +536,20 @@ impl TuningScreen {
         self.detected_freq = None;
         self.cents_deviation = 0.0;
         self.mute_level = 0.0;
+        // Silence while the start pitch is read: the next strike starts
+        // afresh, attack skipped again.
+        if let Some(raise) = self.raise.as_mut().filter(|r| r.start.is_none()) {
+            raise.strike_started = None;
+            raise.readings.clear();
+        }
+    }
+
+    /// Tests: make the strike being read `by` older (past its attack).
+    #[cfg(test)]
+    pub fn backdate_strike(&mut self, by: Duration) {
+        if let Some(started) = self.raise.as_mut().and_then(|r| r.strike_started.as_mut()) {
+            *started -= by;
+        }
     }
 
     /// Get current cents deviation.
@@ -1243,8 +1281,10 @@ mod tests {
             let mut screen = TuningScreen::new("A4", 0, 88, target, 1, 69);
             screen.set_raise(start_cents, 20.0);
             let start = target * 2f32.powf(start_cents / 1200.0);
-            for _ in 0..START_READINGS {
-                screen.feed_start_reading(start);
+            let t0 = Instant::now();
+            screen.feed_start_reading(start, t0); // the strike begins
+            for i in 0..=START_READINGS {
+                screen.feed_start_reading(start, t0 + Duration::from_millis(700 + 100 * i as u64));
             }
             assert!(!screen.awaits_start_pitch());
             assert!((screen.target_freq() - expected_target).abs() < 1e-3);
@@ -1253,14 +1293,75 @@ mod tests {
     }
 
     #[test]
+    fn test_start_pitch_skips_the_attack_by_register() {
+        // A0: the first second is the attack, sharp and unsteady; the
+        // start is read on the steady part after it.
+        let mut screen = TuningScreen::new("A0", 0, 88, 27.5, 1, 21);
+        screen.set_raise(-25.0, 10.0);
+        let steady = 27.5 * 2f32.powf(-25.0 / 1200.0);
+        let attack = steady * 2f32.powf(6.0 / 1200.0);
+        let t0 = Instant::now();
+        for i in 0..9u64 {
+            let at = t0 + Duration::from_millis(100 * i);
+            assert!(!screen.feed_start_reading(attack, at), "attack left out");
+        }
+        let text = render_to_string(&screen, 80, 24);
+        assert!(
+            text.contains("(skipping the attack)..."),
+            "whole line: {text}"
+        );
+        let mut taken = false;
+        for i in 10..10 + START_READINGS as u64 {
+            taken = screen.feed_start_reading(steady, t0 + Duration::from_millis(100 * i));
+        }
+        assert!(taken);
+        let raised = 1200.0 * (screen.target_freq() / steady).log2();
+        assert!(
+            (raised - 10.0).abs() < 0.05,
+            "from the steady pitch: {raised}"
+        );
+
+        // Silence before the start is read: the next strike skips its
+        // attack again.
+        let mut screen = TuningScreen::new("A0", 0, 88, 27.5, 1, 21);
+        screen.set_raise(-25.0, 10.0);
+        screen.feed_start_reading(steady, t0);
+        screen.feed_start_reading(steady, t0 + Duration::from_millis(1100));
+        screen.clear();
+        let later = t0 + Duration::from_secs(5);
+        assert!(!screen.feed_start_reading(steady, later));
+        for i in 1..=START_READINGS as u64 {
+            assert!(!screen.feed_start_reading(steady, later + Duration::from_millis(100 * i)));
+        }
+        assert!(
+            screen.awaits_start_pitch(),
+            "still in the new strike's attack"
+        );
+
+        // The treble decays fast: a short skip.
+        let mut screen = TuningScreen::new("C7", 0, 88, 2093.0, 1, 96);
+        screen.set_raise(-25.0, 10.0);
+        let c7 = 2093.0 * 2f32.powf(-25.0 / 1200.0);
+        screen.feed_start_reading(c7, t0);
+        for i in 0..START_READINGS as u64 {
+            screen.feed_start_reading(c7, t0 + Duration::from_millis(250 + 20 * i));
+        }
+        assert!(!screen.awaits_start_pitch(), "read within 0.35 s");
+    }
+
+    #[test]
     fn test_unsteady_start_readings_are_not_taken() {
         let mut screen = TuningScreen::new("A4", 0, 88, 440.0, 1, 69);
         screen.set_raise(-60.0, 20.0);
-        for hz in [425.0, 426.0, 427.0, 428.0, 429.0] {
-            assert!(!screen.feed_start_reading(hz));
+        let t0 = Instant::now();
+        screen.feed_start_reading(425.0, t0);
+        for (i, hz) in [425.0, 426.0, 427.0, 428.0, 429.0].into_iter().enumerate() {
+            assert!(
+                !screen.feed_start_reading(hz, t0 + Duration::from_millis(700 + 100 * i as u64))
+            );
         }
         assert!(screen.awaits_start_pitch());
         let text = render_to_string(&screen, 80, 24);
-        assert!(text.contains("Pitch raise: strike once"), "{text}");
+        assert!(text.contains("Pitch raise: let it ring"), "{text}");
     }
 }
