@@ -157,6 +157,16 @@ impl PitchAdvice {
         }
         impact
     }
+
+    /// How far each measured note moves when tuned to its target at `a4`:
+    /// (MIDI, cents; positive = the string goes up).
+    pub fn moves(&self, a4: f32) -> Vec<(u8, f32)> {
+        let shift = 1200.0 * (a4 / self.reference_a4).log2();
+        self.deviations
+            .iter()
+            .map(|&(midi, cents)| (midi, shift - cents))
+            .collect()
+    }
 }
 
 /// Display name of a MIDI note ("A0" ... "C8").

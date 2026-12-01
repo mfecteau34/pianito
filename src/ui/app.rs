@@ -21,6 +21,7 @@ use crate::tuning::tuning_file::{
 
 use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
+    a4_advice::{TargetChoice, TargetOption},
     files::{FileEntry, FilesAction},
     mode_select::SelectedMode,
     raise_plan::{RaiseChoice, RaisePlanScreen},
@@ -317,7 +318,7 @@ impl App {
         app.resume = config.resume;
         app.cli_profile = config.profile.clone();
         app.profile = config.profile.clone();
-        app.mode_select.set_has_profile(app.profile.is_some());
+        app.sync_menu_profile();
         app.mode_select.select(app.menu_default());
         app.set_stretch_mode(config.stretch);
         if app.custom_curve.is_none() {
@@ -1453,6 +1454,8 @@ impl App {
                     }
                 } else if self.mode_select.is_resume_profiling_selected() {
                     self.resume_profiling();
+                } else if self.mode_select.is_review_profile_selected() {
+                    self.open_profile_review();
                 } else {
                     self.start_session();
                 }
@@ -1815,22 +1818,25 @@ impl App {
         self.custom_curve.is_none() && self.stretch_mode.needs_profile() && self.profile.is_none()
     }
 
-    /// Key in the A4 recommendation: `Ctrl+S` uses the value (saved in the
-    /// open tuning file), `Esc` keeps the current A4; either way, back to
-    /// the menu with Worst Notes First selected.
+    /// Key in the A4, targets and name screen: `Ctrl+S` uses the values
+    /// (saved in the open tuning file), `Esc` changes nothing; either way,
+    /// back to the menu (after a profiling, with Worst Notes First
+    /// selected).
     fn handle_a4_advice_key(&mut self, key: KeyEvent) {
         let Some(screen) = &mut self.a4_advice else {
             self.state = AppState::ModeSelect;
             return;
         };
+        let review = screen.is_review();
         let action = screen.handle_key(key);
         let message = match action {
             A4AdviceAction::None => return,
+            A4AdviceAction::Keep if review => "Profile review: nothing changed".to_string(),
             A4AdviceAction::Keep => format!(
                 "A4 kept at {:.1} Hz. Worst Notes First tunes from the new profile",
                 self.configured_a4
             ),
-            A4AdviceAction::Use { a4, name } => {
+            A4AdviceAction::Use { a4, name, targets } => {
                 if let Err(e) = self.rename_loaded_profile(&name) {
                     if let Some(screen) = &mut self.a4_advice {
                         screen.set_error(e);
@@ -1838,15 +1844,23 @@ impl App {
                     return;
                 }
                 self.set_configured_a4(a4);
+                if let Some(choice) = targets {
+                    self.apply_target_choice(choice);
+                }
                 format!(
-                    "A4 set to {:.1} Hz, profile \"{}\". Worst Notes First tunes from it",
-                    a4, name
+                    "A4 {:.1} Hz, targets {}, profile \"{}\". Worst Notes First tunes from it",
+                    a4,
+                    self.targets_badge().0.last().cloned().unwrap_or_default(),
+                    name
                 )
             }
         };
         self.a4_advice = None;
         self.state = AppState::ModeSelect;
-        self.mode_select.select(SelectedMode::WorstFirst);
+        if !review {
+            self.mode_select.select(SelectedMode::WorstFirst);
+        }
+        self.sync_menu_profile();
         self.status.upsert(
             StatusId::ResumeWarning,
             message,
@@ -1854,6 +1868,168 @@ impl App {
             Some(Duration::from_secs(10)),
             Instant::now(),
         );
+    }
+
+    /// Use `choice` for the targets from now on, and save it in the open
+    /// tuning file: a stretch mode turns the file's curve off (kept), the
+    /// curve turns it back on.
+    fn apply_target_choice(&mut self, choice: TargetChoice) {
+        match choice {
+            TargetChoice::Curve => {
+                let stored = self.stored_curve().cloned();
+                if let Some(stored) = stored {
+                    match stored.curve() {
+                        Ok(curve) => {
+                            self.custom_curve = Some(curve);
+                            self.target_curve_path = Some(std::path::PathBuf::from(&stored.source));
+                        }
+                        Err(_) => return,
+                    }
+                    if let Some(file) = &mut self.current_file {
+                        if let Some(c) = &mut file.settings.target_curve {
+                            c.enabled = true;
+                        }
+                    }
+                }
+                // (Without a file, `custom_curve` is the curve offered.)
+                self.recompute_stretch();
+            }
+            TargetChoice::Stretch(mode) => {
+                self.custom_curve = None;
+                self.target_curve_path = None;
+                if let Some(file) = &mut self.current_file {
+                    file.settings.stretch = mode;
+                    if let Some(c) = &mut file.settings.target_curve {
+                        c.enabled = false;
+                    }
+                }
+                self.set_stretch_mode(mode);
+            }
+        }
+        self.status.clear(StatusId::TargetCurve);
+        self.save_current_file();
+    }
+
+    /// The choices of targets for `profile`, each with what it gives at
+    /// the configured A4, and the index of the one in use.
+    fn target_options(&self, profile: &PianoProfile) -> (Vec<TargetOption>, usize) {
+        let temperament = Temperament::with_a4(self.configured_a4);
+        let make = |curve: Option<&StretchCurve>| {
+            let advice = PitchAdvice::new(profile, self.configured_a4, |midi| {
+                let base = temperament.frequency(midi);
+                curve.map_or(base, |c| c.apply(base, midi))
+            });
+            let offsets = (21..=108u8)
+                .map(|m| curve.map_or(0.0, |c| c.offset_cents(m)))
+                .collect();
+            (advice, Some(offsets))
+        };
+        let modes: [(StretchMode, &str); 5] = [
+            (
+                StretchMode::Register,
+                "From this profile: octaves 8:4 (bass), 4:2 (middle), 2:1 (treble).",
+            ),
+            (
+                StretchMode::Wide,
+                "From this profile, wider: octaves 8:4 up to the tenor, 2:1 above.",
+            ),
+            (
+                StretchMode::Profile,
+                "From this profile: beatless 2:1 octaves from its inharmonicity.",
+            ),
+            (
+                StretchMode::Railsback,
+                "Built-in curve, the same for every piano.",
+            ),
+            (StretchMode::Off, "Equal temperament, no stretch."),
+        ];
+        let mut options: Vec<TargetOption> = modes
+            .into_iter()
+            .map(|(mode, about)| {
+                let curve = match mode {
+                    StretchMode::Register => StretchCurve::from_profile_register(profile).map(Some),
+                    StretchMode::Wide => StretchCurve::from_profile_wide(profile).map(Some),
+                    StretchMode::Profile => StretchCurve::from_profile(profile).map(Some),
+                    other => Ok(other.resolve(None)),
+                };
+                TargetOption {
+                    choice: Some(TargetChoice::Stretch(mode)),
+                    label: format!("{:?}", mode).to_lowercase(),
+                    about: about.to_string(),
+                    fit: curve.map(|c| make(c.as_ref())).map_err(|e| e.to_string()),
+                }
+            })
+            .collect();
+        let stored = match self.stored_curve() {
+            Some(stored) => Some((
+                stored.source_name(),
+                stored.curve().map_err(|e| e.to_string()),
+            )),
+            None => self.custom_curve.as_ref().map(|c| {
+                (
+                    self.target_curve_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "file".to_string()),
+                    Ok(c.clone()),
+                )
+            }),
+        };
+        if let Some((name, curve)) = stored {
+            options.push(TargetOption {
+                choice: Some(TargetChoice::Curve),
+                label: format!("curve {}", name),
+                about: "Its targets as written, whatever the stretch mode.".to_string(),
+                fit: curve.map(|c| make(Some(&c))),
+            });
+        }
+        let selected = if self.custom_curve.is_some() {
+            options.len() - 1
+        } else {
+            options
+                .iter()
+                .position(|o| o.choice == Some(TargetChoice::Stretch(self.stretch_mode)))
+                .unwrap_or(0)
+        };
+        (options, selected)
+    }
+
+    /// The A4, targets and name screen for the loaded profile.
+    fn advice_screen(&self, profile: &PianoProfile) -> A4AdviceScreen {
+        let measured = profile.notes.iter().filter(|n| n.is_some()).count();
+        let name = profile.name().unwrap_or_else(|| profile.default_name());
+        let (options, selected) = self.target_options(profile);
+        let temperament = Temperament::with_a4(self.configured_a4);
+        let advice = PitchAdvice::new(profile, self.configured_a4, |midi| {
+            let base = temperament.frequency(midi);
+            self.stretch.as_ref().map_or(base, |c| c.apply(base, midi))
+        });
+        A4AdviceScreen::new(advice, measured, &name)
+            .with_targets(options, selected)
+            .with_raise_cap(self.raise_cap)
+    }
+
+    /// The menu's profile entries follow the loaded profile.
+    fn sync_menu_profile(&mut self) {
+        self.mode_select.set_has_profile(self.profile.is_some());
+        self.mode_select.set_review_profile(
+            self.profile
+                .as_ref()
+                .map(|p| p.name().unwrap_or_else(|| p.default_name())),
+        );
+    }
+
+    /// Review profile (menu): the A4, targets and name screen again, for
+    /// the loaded profile.
+    fn open_profile_review(&mut self) {
+        let Some(profile) = &self.profile else {
+            return;
+        };
+        let tuning_in_progress = self.mode_select.has_resume();
+        let screen = self.advice_screen(profile).for_review(tuning_in_progress);
+        self.a4_advice = Some(screen);
+        self.state = AppState::A4Advice;
     }
 
     /// Folder for the profiles of the open tuning file (the profiles
@@ -2123,13 +2299,7 @@ impl App {
             // configured A4.
             if let Some(profile) = &self.profile {
                 self.temperament = Temperament::with_a4(self.configured_a4);
-                let advice = PitchAdvice::new(profile, self.configured_a4, |midi| {
-                    self.target_for_midi(midi)
-                });
-                let name = profile.name().unwrap_or_else(|| profile.default_name());
-                self.a4_advice = Some(
-                    A4AdviceScreen::new(advice, measured, &name).with_raise_cap(self.raise_cap),
-                );
+                self.a4_advice = Some(self.advice_screen(profile));
                 self.state = AppState::A4Advice;
             }
             match save_error {
@@ -2551,7 +2721,7 @@ impl App {
         self.mode_select = ModeSelectScreen::new();
         self.mode_select.select(self.menu_default());
         self.mode_select.set_a4(self.configured_a4);
-        self.mode_select.set_has_profile(self.profile.is_some());
+        self.sync_menu_profile();
         self.after_file_opened();
         self.calibration = CalibrationScreen::new();
         self.status.clear(StatusId::SaveError);
@@ -3276,6 +3446,123 @@ mod tests {
             .status
             .text_for(StatusId::ProfileStretch)
             .is_some_and(|t| t.contains("register") && t.contains("piano.json")));
+    }
+
+    /// App with `stiff_profile`, a tuning file whose curve is on, and
+    /// `register` as its stretch mode, on the menu.
+    fn app_with_curve_and_profile() -> App {
+        let curve_text = "A0, -35\nA4, 0\nC8, 40\n";
+        let config = EffectiveConfig {
+            stretch: StretchMode::Register,
+            target_curve_path: Some(std::path::PathBuf::from("/x/retouche-5c.csv")),
+            target_curve: Some(StretchCurve::from_table(curve_text).unwrap()),
+            profile_path: Some(std::path::PathBuf::from("/profiles/piano.json")),
+            profile: Some(stiff_profile()),
+            ..test_config(440.0)
+        };
+        let mut app = App::with_config(&config);
+        let mut settings = crate::tuning::tuning_file::TuningSettings {
+            a4: 440.0,
+            tolerance: 2.0,
+            max_deviation: 80.0,
+            raise_cap: 5.0,
+            raise_wait_days: 21,
+            stretch: StretchMode::Register,
+            beep: false,
+            quick_mode: false,
+            target_curve: None,
+            profile: None,
+        };
+        settings.target_curve = Some(crate::tuning::tuning_file::StoredCurve {
+            source: "/x/retouche-5c.csv".into(),
+            content: curve_text.into(),
+            enabled: true,
+        });
+        app.current_file = Some(crate::tuning::tuning_file::TuningFile::new(
+            "Piano", "", settings,
+        ));
+        app.sync_menu_profile();
+        app
+    }
+
+    fn ctrl_s() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn test_review_profile_switches_from_the_curve_to_register_and_back() {
+        let mut app = app_with_curve_and_profile();
+        assert!(app.custom_curve.is_some());
+
+        // Menu: Review profile, right after Profile Piano.
+        app.mode_select.select(SelectedMode::Profile);
+        app.handle_key(KeyCode::Down);
+        assert!(app.mode_select.is_review_profile_selected());
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.state(), AppState::A4Advice);
+        let text = screen_text(&app, 80, 24);
+        assert!(text.contains("Review profile"), "{text}");
+        assert!(
+            text.contains("curve retouche-5c.csv"),
+            "the one in use: {text}"
+        );
+
+        // Esc: nothing changed.
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(app.custom_curve.is_some());
+
+        // Targets → register (first), Ctrl+S: the curve is kept, off.
+        app.open_profile_review();
+        app.handle_key(KeyCode::Up);
+        app.handle_key(KeyCode::Right);
+        let text = screen_text(&app, 80, 24);
+        assert!(text.contains("◀ register ▶"), "{text}");
+        assert!(text.contains("curve file kept, off"), "{text}");
+        app.handle_key_event(ctrl_s());
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(app.custom_curve.is_none());
+        assert_eq!(app.stretch_mode, StretchMode::Register);
+        let expected = StretchCurve::from_profile_register(&stiff_profile()).unwrap();
+        assert_eq!(
+            app.stretch.as_ref().unwrap().offset_cents(21),
+            expected.offset_cents(21)
+        );
+        let stored = app.stored_curve().unwrap();
+        assert!(!stored.enabled, "kept, off");
+        assert!(screen_text(&app, 80, 24)
+            .lines()
+            .next()
+            .unwrap()
+            .contains("Targets: register"));
+
+        // And back to the curve.
+        app.open_profile_review();
+        app.handle_key(KeyCode::Up);
+        app.handle_key(KeyCode::Left);
+        app.handle_key_event(ctrl_s());
+        assert!(app.custom_curve.is_some());
+        assert!(app.stored_curve().unwrap().enabled);
+        assert!((app.stretch.as_ref().unwrap().offset_cents(21) + 35.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_targets_choice_recomputes_the_recommendation() {
+        let mut app = app_with_curve_and_profile();
+        app.open_profile_review();
+        let screen = app.a4_advice.as_ref().unwrap();
+        let with_curve = screen.recommended();
+        app.handle_key(KeyCode::Up);
+        app.handle_key(KeyCode::Left); // off (equal temperament)
+        let off = app.a4_advice.as_ref().unwrap().recommended();
+        assert_ne!(
+            with_curve, off,
+            "the targets change what the piano's pitch is"
+        );
+        let text = screen_text(&app, 80, 24);
+        assert!(text.contains("◀ off ▶"), "{text}");
+        assert!(text.contains("By register"), "{text}");
+        assert!(text.contains("Strings move"), "{text}");
     }
 
     #[test]

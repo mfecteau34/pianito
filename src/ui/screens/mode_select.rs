@@ -125,6 +125,8 @@ enum Entry {
     ResumeTuning,
     /// "Resume profiling".
     ResumeProfiling,
+    /// "Review profile" (after Profile Piano).
+    ReviewProfile,
     /// A mode.
     Mode(SelectedMode),
 }
@@ -147,6 +149,9 @@ pub struct ModeSelectScreen {
     file_name: Option<String>,
     /// Whether a profile is loaded (Worst Notes First's description).
     has_profile: bool,
+    /// The loaded profile's name: adds "Review profile" after Profile
+    /// Piano.
+    review_profile: Option<String>,
 }
 
 impl ModeSelectScreen {
@@ -160,12 +165,29 @@ impl ModeSelectScreen {
             resume_profiling: None,
             file_name: None,
             has_profile: false,
+            review_profile: None,
         }
     }
 
     /// Whether a profile is loaded, for Worst Notes First's description.
     pub fn set_has_profile(&mut self, has_profile: bool) {
         self.has_profile = has_profile;
+    }
+
+    /// Offer "Review profile" for the loaded profile named `name`, or
+    /// withdraw it (`None`).
+    pub fn set_review_profile(&mut self, name: Option<String>) {
+        self.review_profile = name;
+    }
+
+    /// Whether "Review profile" is the selected entry.
+    pub fn is_review_profile_selected(&self) -> bool {
+        self.focused() == Entry::ReviewProfile
+    }
+
+    /// Whether "Resume tuning" is offered (a tuning is in progress).
+    pub fn has_resume(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// Offer (`Some(summary)`) or withdraw the "Resume tuning" entry. When
@@ -209,7 +231,12 @@ impl ModeSelectScreen {
         if self.resume_profiling.is_some() {
             entries.push(Entry::ResumeProfiling);
         }
-        entries.extend(SelectedMode::ALL.iter().map(|&m| Entry::Mode(m)));
+        for mode in SelectedMode::ALL {
+            entries.push(Entry::Mode(mode));
+            if mode == SelectedMode::Profile && self.review_profile.is_some() {
+                entries.push(Entry::ReviewProfile);
+            }
+        }
         entries
     }
 
@@ -323,6 +350,18 @@ impl Widget for &ModeSelectScreen {
                         selected,
                     )
                 }
+                Entry::ReviewProfile => {
+                    let name = self.review_profile.clone().unwrap_or_default();
+                    (
+                        "Review profile".to_string(),
+                        format!(
+                            "Profile \"{}\": see and change the A4, the targets (stretch mode or curve) and its name, with what each choice asks of the strings.",
+                            name
+                        ),
+                        format!("\"{}\": A4, targets and name, with their effect.", name),
+                        selected,
+                    )
+                }
                 Entry::Mode(mode) => (
                     mode.title(self.a4),
                     mode.description(self.a4, self.has_profile),
@@ -350,11 +389,13 @@ impl Widget for &ModeSelectScreen {
         .into_iter()
         .find(|&(h, g, s)| n * h + (n - 1) * g + s <= available)
         .unwrap_or((3, 0, 0));
+        // Still too many entries: the "Select Tuning Mode" line goes.
+        let title_height = u16::from(n * option_height <= available);
         let chunks = Layout::vertical([
-            Constraint::Length(1),      // Title
-            Constraint::Length(spacer), // Spacer
-            Constraint::Min(4),         // Mode options
-            Constraint::Length(1),      // Help text
+            Constraint::Length(title_height), // Title
+            Constraint::Length(spacer),       // Spacer
+            Constraint::Min(4),               // Mode options
+            Constraint::Length(1),            // Help text
         ])
         .split(inner);
 
@@ -587,6 +628,45 @@ mod tests {
         }
         screen.set_resume_profiling(None);
         assert!(!screen.is_resume_profiling_selected(), "withdrawn");
+    }
+
+    #[test]
+    fn test_review_profile_follows_profile_piano_and_all_seven_fit() {
+        let mut screen = ModeSelectScreen::new();
+        screen.select(SelectedMode::Profile);
+        screen.next();
+        assert!(!screen.is_review_profile_selected(), "not offered");
+        screen.set_review_profile(Some("Une corde".into()));
+        screen.select(SelectedMode::Profile);
+        screen.next();
+        assert!(screen.is_review_profile_selected());
+        screen.next();
+        assert_eq!(screen.selected(), SelectedMode::WorstFirst);
+
+        screen.set_resume(Some("Concert Pitch, note C5, 30/88 done".into()));
+        screen.set_resume_profiling(Some("Moitié: 10/88 measured, continues at G1.".into()));
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        screen.render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| {
+                (0..80)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for entry in [
+            "Resume tuning",
+            "Resume profiling",
+            "Profile Piano",
+            "Review profile",
+            "Worst Notes First",
+            "Quick Tune",
+            "[Enter] Select",
+        ] {
+            assert!(text.contains(entry), "{entry} missing:\n{text}");
+        }
     }
 
     #[test]
