@@ -421,6 +421,18 @@ impl A4AdviceScreen {
             lines.push(Line::from(targets));
         }
         lines.push(Line::from(moved));
+
+        // The ten notes farthest from their targets, farthest first.
+        let mut worst = moves;
+        worst.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+        worst.truncate(10);
+        for (i, row) in worst.chunks(5).enumerate() {
+            let mut text = format!("{:<14}", if i == 0 { "Farthest off" } else { "" });
+            for &(midi, c) in row {
+                text.push_str(&format!("{:>12}", format!("{} {:+.1}", note_name(midi), c)));
+            }
+            lines.push(Line::from(text));
+        }
         lines
     }
 }
@@ -749,6 +761,23 @@ mod tests {
             screen.handle_key(save()),
             A4AdviceAction::Use { a4, .. } if a4 == 440.0
         ));
+    }
+
+    #[test]
+    fn test_ten_farthest_notes_are_listed_farthest_first() {
+        let mut profile = PianoProfile::new();
+        for midi in 21..=108u8 {
+            // C4 (60) 9 c flat, D5 (74) 7 c sharp, the rest in tune.
+            let cents = match midi {
+                60 => -9.0,
+                74 => 7.0,
+                _ => 0.0,
+            };
+            profile.record_note(midi, et(midi) * 2f32.powf(cents / 1200.0), cents);
+        }
+        let screen = A4AdviceScreen::new(PitchAdvice::new(&profile, 440.0, et), 88, "P");
+        let text = render(&screen);
+        assert!(text.contains("Farthest off C4 +9.0 D5 -7.0"), "{text}");
     }
 
     #[test]

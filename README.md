@@ -367,7 +367,8 @@ The same screen has a **Targets** field (`←/→`): `register`, `wide`,
 `profile`, `railsback`, `off`, and the tuning file's curve if it has one.
 Each choice recomputes the piano's pitch, the recommended A4 (the A4 field
 follows it until you type in it), what tuning asks of the strings, and a
-table of the targets and of how far the strings move, by register. A mode
+table of the targets and of how far the strings move, by register, then
+the ten notes farthest from their targets (signed: + goes up). A mode
 that can't be fitted from the profile shows why and can't be saved.
 Choosing a stretch mode turns the curve off (it stays in the tuning file);
 choosing the curve turns it back on.
