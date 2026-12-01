@@ -198,6 +198,11 @@ Flags:
   held flat past the ends. Values are used as given, so a non-zero A4 moves
   A4 off `--a4`. A file that can't be read stops pianito before it starts.
 
+  Where the targets come from is always shown on the top border of every
+  screen, next to `[O] Settings [?] Help`: `Targets: register`, or, in the
+  warning colour, `Targets: curve retouche-5c.csv (overrides register)`
+  (shortened on a narrow terminal).
+
 ### Tuning files
 
 pianito opens on a list of **tuning files**, one per piano (or per job).
@@ -217,7 +222,8 @@ changes nothing) and a link to the piano's profile.
   not offered). `Esc` in the menu goes back to the list.
 - `S` (in the list, or in the menu of the open file) edits the settings:
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
-  target-curve file (type a path; a copy is kept; empty for none), the
+  target-curve file (type a path; a copy is kept; empty for none), whether
+  that curve is in use (off: kept in the file, the stretch mode decides), the
   pitch-raise cap and wait, and the profile (pick a saved one with `←/→`). Numbers are checked against the
   same ranges as the options. From the menu, the new settings apply at once.
 - Options given on the command line only go into a **new** tuning file
@@ -356,6 +362,21 @@ raise, notes lowered by more than 5 cents, and a pitch-raise warning when
 a note must go up more than the pitch-raise cap (`--raise-cap`, 5 cents by
 default). `Ctrl+S` (or `F2`) uses the value and
 saves it in the tuning file; `Esc` keeps the current A4.
+
+The same screen has a **Targets** field (`←/→`): `register`, `wide`,
+`profile`, `railsback`, `off`, and the tuning file's curve if it has one.
+Each choice recomputes the piano's pitch, the recommended A4 (the A4 field
+follows it until you type in it), what tuning asks of the strings, and a
+table of the targets and of how far the strings move, by register. A mode
+that can't be fitted from the profile shows why and can't be saved.
+Choosing a stretch mode turns the curve off (it stays in the tuning file);
+choosing the curve turns it back on.
+
+**Review profile**, in the menu right after Profile Piano when a profile
+is loaded, opens that screen again for it, to try other targets or another
+A4 later: the A4 field starts at the A4 in use, `Esc` changes nothing, and
+the screen points out a tuning in progress (resuming it uses the targets
+chosen, at its own A4).
 
 The menu preselects Profile Piano while no profile is loaded (otherwise
 the default mode). `Esc` during a new profiling keeps the profile already
