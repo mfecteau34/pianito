@@ -288,8 +288,17 @@ fn attack_skip(midi: u8) -> Duration {
         _ => Duration::from_millis(250),
     }
 }
-/// Their largest spread, in cents.
-const START_SPREAD_CENTS: f32 = 2.0;
+/// Their largest spread, in cents. Bass readings jitter by a few cents
+/// even on a steady string (few periods per analysis window): 2 c there
+/// kept the start unread for many seconds. The median of the readings is
+/// still the start, so the wider spread costs little precision.
+fn start_spread_cents(midi: u8) -> f32 {
+    if midi < 48 {
+        4.0
+    } else {
+        2.0
+    }
+}
 
 /// A note in a pitch-raise session. Its target is not known until the
 /// start pitch is read (one strike, before the pin is turned): then it is
@@ -403,7 +412,8 @@ impl TuningScreen {
     /// session's target is set from it. Returns `true` then.
     pub fn feed_start_reading(&mut self, freq: f32, now: Instant) -> bool {
         self.detected_freq = Some(freq);
-        let skip = attack_skip(self.chromatic_index as u8 + 21);
+        let midi = self.chromatic_index as u8 + 21;
+        let skip = attack_skip(midi);
         let Some(raise) = &mut self.raise else {
             return false;
         };
@@ -427,7 +437,7 @@ impl TuningScreen {
             .iter()
             .copied()
             .fold(f32::NEG_INFINITY, f32::max);
-        if cents_between(hi, lo) > START_SPREAD_CENTS {
+        if cents_between(hi, lo) > start_spread_cents(midi) {
             return false;
         }
         let mut sorted = raise.readings.clone();
@@ -1347,6 +1357,23 @@ mod tests {
             screen.feed_start_reading(c7, t0 + Duration::from_millis(250 + 20 * i));
         }
         assert!(!screen.awaits_start_pitch(), "read within 0.35 s");
+    }
+
+    #[test]
+    fn test_start_spread_is_wider_in_the_bass() {
+        // Readings 3 c apart: taken on A0 (bass jitter), not on A4.
+        for (name, midi, nominal, taken) in [("A0", 21, 27.5, true), ("A4", 69, 440.0, false)] {
+            let mut screen = TuningScreen::new(name, midi as usize - 21, 88, nominal, 1, midi);
+            screen.set_raise(-25.0, 10.0);
+            let base = nominal * 2f32.powf(-25.0 / 1200.0);
+            let t0 = Instant::now();
+            screen.feed_start_reading(base, t0);
+            for (i, c) in [0.0, 3.0, 1.0, 2.5, 0.5].into_iter().enumerate() {
+                let hz = base * 2f32.powf(c / 1200.0);
+                screen.feed_start_reading(hz, t0 + Duration::from_millis(1100 + 100 * i as u64));
+            }
+            assert_eq!(!screen.awaits_start_pitch(), taken, "{name}");
+        }
     }
 
     #[test]

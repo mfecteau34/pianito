@@ -432,7 +432,8 @@ settings screen; 5 cents by default), Worst Notes First and Concert Pitch
 first offer a pitch-raise session. In it, each note is read once before
 the pin is turned (its start pitch, read on the steady part of the note:
 the attack, sharp and unsteady, is skipped - 1 s below C3, 0.6 s up to B5,
-0.25 s in the treble), then goes up at most the cap
+0.25 s in the treble - then the median of 5 readings that agree within 2 c,
+4 c below C3 where readings jitter more), then goes up at most the cap
 (straight to its final target if closer); the needle and the green zone
 follow that session target, and a line shows how far the final target
 still is. The end screen counts the notes left below their final target

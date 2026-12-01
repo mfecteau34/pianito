@@ -2542,7 +2542,10 @@ impl App {
                         }
                         self.observe_range(None, Instant::now());
                     } else {
-                        tuning.clear();
+                        // A rejected frame is left out, not taken as
+                        // silence (as in profiling): clearing here hid the
+                        // needle on bass notes whose confidence hovers near
+                        // the floor. Only silence (`clear_pitch`) clears it.
                         if confidence > 0.6 {
                             self.observe_range(Some(cents), Instant::now());
                         }
@@ -4867,6 +4870,21 @@ mod tests {
         app.update_pitch(sharp(target, -30.0), 0.9);
         let cents = app.tuning.as_ref().unwrap().cents();
         assert!((cents + 30.0).abs() < 0.5, "got {cents}");
+    }
+
+    #[test]
+    fn test_tuning_needle_stays_between_low_confidence_frames() {
+        // A bass note's confidence hovers near the 0.6 floor: a frame just
+        // under it is left out, not taken as silence, so the needle stays.
+        let mut app = live_tuning_app(5.0);
+        let target = app.current_target_freq().unwrap();
+        app.update_pitch(sharp(target, -7.0), 0.75);
+        app.update_pitch(sharp(target, 30.0), 0.55); // under the floor
+        let cents = app.tuning.as_ref().unwrap().cents();
+        assert!((cents + 7.0).abs() < 0.5, "needle kept: {cents}");
+        // Silence still clears it.
+        app.clear_pitch();
+        assert_eq!(app.tuning.as_ref().unwrap().cents(), 0.0);
     }
 
     #[test]
