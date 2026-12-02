@@ -5,6 +5,7 @@ pub mod calibration;
 pub mod complete;
 pub mod file_settings;
 pub mod files;
+pub mod fix_note;
 pub mod mode_select;
 pub mod profiling;
 pub mod raise_plan;

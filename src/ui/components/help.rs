@@ -89,6 +89,7 @@ const TUNING: &[(&str, &str)] = &[
     ("B", "Back"),
     ("P", "Toggle piano progress"),
     ("S", "Skip note"),
+    ("F", "Fix a mistuned note"),
     ("Q / Esc", "Quit (autosaves session)"),
 ];
 

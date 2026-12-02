@@ -272,6 +272,8 @@ pub struct TuningScreen {
     mute_level: f32,
     /// Pitch-raise session: this note's start pitch and capped target.
     raise: Option<RaiseNote>,
+    /// "Fix a note": the session note (1-based) to come back to.
+    fix_back: Option<usize>,
 }
 
 /// Readings that must agree for the start pitch to be taken.
@@ -375,6 +377,7 @@ impl TuningScreen {
             last_tick: None,
             mute_level: 0.0,
             raise: None,
+            fix_back: None,
         }
     }
 
@@ -407,6 +410,17 @@ impl TuningScreen {
             Some(r) if r.start.is_none() => r.expected,
             _ => self.target_freq,
         }
+    }
+
+    /// "Fix a note": this screen retunes a note outside the session's
+    /// order; `back_to` (1-based) is the session note to come back to.
+    pub fn set_fix(&mut self, back_to: usize) {
+        self.fix_back = Some(back_to);
+    }
+
+    /// Whether this screen is a "Fix a note" detour.
+    pub fn is_fix(&self) -> bool {
+        self.fix_back.is_some()
     }
 
     /// A reading (at `now`) while the start pitch is being read. The
@@ -643,7 +657,11 @@ impl Widget for &TuningScreen {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(format!(" Tuning: {} ", self.note_name))
+            .title(if self.is_fix() {
+                format!(" Fix: {} ", self.note_name)
+            } else {
+                format!(" Tuning: {} ", self.note_name)
+            })
             .title_style(Theme::title());
 
         let inner = block.inner(area);
@@ -733,7 +751,13 @@ impl Widget for &TuningScreen {
         // cents meter otherwise.
         // Pitch raise: one line above the meter.
         let mut meter_area = areas.meter;
-        if let Some(line) = self.raise_line() {
+        let fix_line = self.fix_back.map(|back| {
+            format!(
+                "Fixing {}: all its strings, then back to note {}",
+                self.note_name, back
+            )
+        });
+        if let Some(line) = fix_line.or_else(|| self.raise_line()) {
             if meter_area.height > 1 {
                 Paragraph::new(line)
                     .style(Theme::accent())
@@ -771,14 +795,24 @@ impl Widget for &TuningScreen {
 
         // Help text
         if let Some(help_area) = areas.help {
-            let help_text = format!(
-                "{} Confirm  {} Back  {} Progress  {} Skip  {} Quit",
-                Shortcuts::SPACE,
-                Shortcuts::BACK,
-                Shortcuts::PIANO,
-                Shortcuts::SKIP,
-                Shortcuts::QUIT
-            );
+            let help_text = match self.fix_back {
+                Some(back) => format!(
+                    "{} Confirm  {} Back  {} Back to note {} now",
+                    Shortcuts::SPACE,
+                    Shortcuts::BACK,
+                    Shortcuts::ESC,
+                    back
+                ),
+                None => format!(
+                    "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix note  {} Quit",
+                    Shortcuts::SPACE,
+                    Shortcuts::BACK,
+                    Shortcuts::PIANO,
+                    Shortcuts::SKIP,
+                    Shortcuts::FIX,
+                    Shortcuts::QUIT
+                ),
+            };
             let help = Paragraph::new(help_text)
                 .style(Theme::muted())
                 .alignment(Alignment::Center);

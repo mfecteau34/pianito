@@ -184,6 +184,10 @@ impl Shortcuts {
     pub const SPACE: &'static str = "[Space]";
     /// S key hint.
     pub const SKIP: &'static str = "[S]";
+    /// F key hint.
+    pub const FIX: &'static str = "[F]";
+    /// Esc key hint.
+    pub const ESC: &'static str = "[Esc]";
     /// Q key hint.
     pub const QUIT: &'static str = "[Q]";
     /// B key hint.

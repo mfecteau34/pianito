@@ -23,6 +23,7 @@ use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     a4_advice::{TargetChoice, TargetOption},
     files::{FileEntry, FilesAction},
+    fix_note::{FixNoteAction, FixNoteForm},
     mode_select::SelectedMode,
     raise_plan::{RaiseChoice, RaisePlanScreen},
     A4AdviceAction, A4AdviceScreen, CalibrationScreen, CompleteScreen, FilesScreen,
@@ -85,6 +86,8 @@ pub struct App {
     profile: Option<PianoProfile>,
     /// Tuning screen (created when tuning starts).
     tuning: Option<TuningScreen>,
+    /// "Fix a note" form (F during a tuning session), while open.
+    fix_form: Option<FixNoteForm>,
     /// Complete screen (created when session ends).
     complete: Option<CompleteScreen>,
     /// Temperament calculator. Drives calibration/profiling target math
@@ -221,6 +224,7 @@ impl App {
             profiles_root: None,
             profile: None,
             tuning: None,
+            fix_form: None,
             complete: None,
             temperament: Temperament::new(),
             configured_a4: 440.0,
@@ -1419,6 +1423,11 @@ impl App {
             self.handle_a4_advice_key(KeyEvent::new(key, KeyModifiers::NONE));
             return;
         }
+        // The "Fix a note" form keeps every key: they are text there.
+        if self.state == AppState::Tuning && self.fix_form.is_some() {
+            self.handle_fix_form_key(key);
+            return;
+        }
         // An open settings overlay keeps every key (only `o`/`Esc` close
         // it), so `?` can't stack the help on top of it.
         if self.settings.is_open() {
@@ -1511,6 +1520,21 @@ impl App {
     }
 
     fn handle_tuning_key(&mut self, key: KeyCode) {
+        let fixing = self.tuning.as_ref().is_some_and(TuningScreen::is_fix);
+        match key {
+            KeyCode::Char('f') | KeyCode::Char('F') if !fixing => {
+                self.open_fix_form();
+                return;
+            }
+            // A fix stays on its note: no skipping, Esc comes back to the
+            // session's note.
+            KeyCode::Char('s') | KeyCode::Char('S') if fixing => return,
+            KeyCode::Esc if fixing => {
+                self.end_fix();
+                return;
+            }
+            _ => {}
+        }
         match key {
             KeyCode::Char(' ') => {
                 // Confirm current note/step
@@ -1536,6 +1560,89 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// F during a session: open the "Fix a note" form.
+    fn open_fix_form(&mut self) {
+        let Some(flow) = &self.flow else {
+            return;
+        };
+        if flow.is_finished() {
+            return;
+        }
+        let back_to = flow.current_note_index() + 1;
+        self.fix_form = Some(FixNoteForm::new(back_to, flow.session().raise_cap));
+    }
+
+    fn handle_fix_form_key(&mut self, key: KeyCode) {
+        let Some(form) = &mut self.fix_form else {
+            return;
+        };
+        match form.handle_key(key) {
+            FixNoteAction::None => {}
+            FixNoteAction::Cancel => self.fix_form = None,
+            FixNoteAction::Fix { midi, ignore_cap } => {
+                self.fix_form = None;
+                self.start_fix(midi, ignore_cap);
+            }
+        }
+    }
+
+    /// Retune `midi`, any note, all its strings, to this session's target
+    /// for it, then come back to the session's note: the session's order,
+    /// position and completed notes are left as they are. In a pitch-raise
+    /// session the target is capped from the profile's reading (the note
+    /// is already tuned or close: reading a start pitch again would raise
+    /// it once more), unless `ignore_cap`.
+    fn start_fix(&mut self, midi: u8, ignore_cap: bool) {
+        let Some(flow) = &self.flow else {
+            return;
+        };
+        let Some(note) = crate::tuning::notes::Note::from_midi(midi) else {
+            return;
+        };
+        let final_target = flow.target_for_midi(midi);
+        let cap = flow.session().raise_cap.filter(|_| !ignore_cap);
+        let measured = self
+            .profile
+            .as_ref()
+            .and_then(|p| p.notes.get(midi as usize - 21)?.as_ref())
+            .map(|n| n.frequency)
+            .filter(|f| *f > 0.0);
+        let target = match (cap, measured) {
+            (Some(cap), Some(f)) => final_target.min(f * 2f32.powf(cap / 1200.0)),
+            _ => final_target,
+        };
+        let Some(current) = flow.current_note() else {
+            return;
+        };
+        let mut tuning = TuningScreen::new(
+            note.display_name(),
+            current.note_index,
+            current.total_notes,
+            target,
+            note.strings,
+            midi,
+        );
+        tuning.set_completed_notes(current.completed_chromatic_indices);
+        tuning.set_tolerance(self.tolerance);
+        tuning.set_fix(current.note_index + 1);
+        self.tuning = Some(tuning);
+        self.out_of_tolerance_confirmed = false;
+        self.status.clear(StatusId::OutOfTolerance);
+        if let Some(flow) = &mut self.flow {
+            flow.rearm_beep_latch();
+        }
+    }
+
+    /// End a "Fix a note" detour: back to the session's note, afresh.
+    fn end_fix(&mut self) {
+        self.out_of_tolerance_confirmed = false;
+        self.status.clear(StatusId::OutOfTolerance);
+        if let Some(flow) = &mut self.flow {
+            flow.rearm_beep_latch();
+        }
+        self.setup_current_note();
     }
 
     /// Toggle piano progress display.
@@ -2639,6 +2746,12 @@ impl App {
         self.out_of_tolerance_confirmed = false;
         self.status.clear(StatusId::OutOfTolerance);
 
+        // A fix's last string: back to the session, nothing recorded.
+        if self.tuning.as_ref().is_some_and(TuningScreen::is_fix) {
+            self.end_fix();
+            return;
+        }
+
         // Pitch raise: remember how far this note still is from its final
         // target, for the end screen.
         let left = self.tuning.as_ref().and_then(TuningScreen::raise_remaining);
@@ -2673,6 +2786,11 @@ impl App {
                 }
                 return;
             }
+        }
+
+        // A fix stays on its note.
+        if self.tuning.as_ref().is_some_and(TuningScreen::is_fix) {
+            return;
         }
 
         // Otherwise go to previous note
@@ -2776,6 +2894,7 @@ impl App {
         self.profile = self.cli_profile.clone();
         self.recompute_stretch();
         self.tuning = None;
+        self.fix_form = None;
         self.complete = None;
         self.mode_select = ModeSelectScreen::new();
         self.mode_select.select(self.menu_default());
@@ -2907,6 +3026,10 @@ impl App {
                     Rect::new(x, area.y, width, 1),
                 );
             }
+        }
+
+        if let (AppState::Tuning, Some(form)) = (self.state, &self.fix_form) {
+            frame.render_widget(form, area);
         }
 
         // Overlays render last so they sit on top of the screen and the
@@ -3256,6 +3379,118 @@ mod tests {
         assert_eq!(app.state(), AppState::Tuning);
         app.handle_key(KeyCode::Char(' ')); // past the bichord mute step
         app
+    }
+
+    // ---- Fix a note (F) -------------------------------------------------
+
+    fn type_fix(app: &mut App, note: &str) {
+        app.handle_key(KeyCode::Char('f'));
+        assert!(app.fix_form.is_some(), "F opens the form");
+        for c in note.chars() {
+            app.handle_key(KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn test_fix_note_retunes_any_note_and_leaves_the_session_as_it_was() {
+        let mut app = concert_app();
+        confirm_note_fully(&mut app);
+        confirm_note_fully(&mut app);
+        let index = app.flow.as_ref().unwrap().current_note_index();
+        let names = |app: &App| -> Vec<String> {
+            let flow = app.flow.as_ref().unwrap();
+            flow.session()
+                .completed_notes
+                .iter()
+                .map(|c| c.note.clone())
+                .collect()
+        };
+        let completed = names(&app);
+        let session_note = app.current_target_freq().unwrap();
+
+        type_fix(&mut app, "D#6");
+        // Typed letters are text in the form, not tuning keys.
+        assert_eq!(app.state(), AppState::Tuning);
+        app.handle_key(KeyCode::Enter);
+        assert!(app.fix_form.is_none());
+        let tuning = app.tuning.as_ref().unwrap();
+        assert!(tuning.is_fix());
+        assert_eq!(
+            tuning.tuning_step(),
+            Some(crate::ui::components::instructions::TuningStep::MuteOuter)
+        );
+        let target = app.flow.as_ref().unwrap().target_for_midi(87);
+        assert!((tuning.target_freq() - target).abs() < 1e-3);
+
+        // B never leaves the note, S doesn't skip.
+        app.handle_key(KeyCode::Char('b'));
+        app.handle_key(KeyCode::Char('s'));
+        assert!(app.tuning.as_ref().unwrap().is_fix());
+        assert_eq!(app.flow.as_ref().unwrap().current_note_index(), index);
+
+        // All its strings, then back to the session's note.
+        let mut presses = 0;
+        while app.tuning.as_ref().unwrap().is_fix() {
+            app.update_pitch(target, 0.9);
+            app.confirm_note();
+            presses += 1;
+            assert!(presses <= 4, "four steps for three strings");
+        }
+        assert_eq!(presses, 4);
+        let flow = app.flow.as_ref().unwrap();
+        assert_eq!(flow.current_note_index(), index);
+        assert_eq!(names(&app), completed);
+        assert!((app.current_target_freq().unwrap() - session_note).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_fix_note_esc_comes_back_and_the_form_can_be_cancelled() {
+        let mut app = concert_app();
+        let index = app.flow.as_ref().unwrap().current_note_index();
+        type_fix(&mut app, "A0");
+        app.handle_key(KeyCode::Esc);
+        assert!(app.fix_form.is_none(), "Esc cancels the form");
+        assert!(!app.tuning.as_ref().unwrap().is_fix());
+
+        type_fix(&mut app, "C8");
+        app.handle_key(KeyCode::Enter);
+        assert!(app.tuning.as_ref().unwrap().is_fix());
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(
+            app.state(),
+            AppState::Tuning,
+            "Esc ends the fix, not the session"
+        );
+        assert!(!app.tuning.as_ref().unwrap().is_fix());
+        assert_eq!(app.flow.as_ref().unwrap().current_note_index(), index);
+    }
+
+    #[test]
+    fn test_fix_note_raise_limit_from_the_profile_unless_ignored() {
+        let mut app = concert_app();
+        app.flow.as_mut().unwrap().session_mut().raise_cap = Some(10.0);
+        let final_target = app.flow.as_ref().unwrap().target_for_midi(87);
+        let measured = final_target * 2f32.powf(-30.0 / 1200.0);
+        let mut profile = PianoProfile::new();
+        profile.record_note_with_partials(87, measured, -30.0, Vec::new());
+        app.profile = Some(profile);
+
+        type_fix(&mut app, "D#6");
+        app.handle_key(KeyCode::Enter);
+        let raised = 1200.0 * (app.tuning.as_ref().unwrap().target_freq() / measured).log2();
+        assert!((raised - 10.0).abs() < 0.05, "capped: {raised}");
+        assert!(
+            !app.tuning.as_ref().unwrap().awaits_start_pitch(),
+            "no start pitch read again"
+        );
+        app.handle_key(KeyCode::Esc);
+
+        type_fix(&mut app, "D#6");
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Right); // ignore the limit
+        app.handle_key(KeyCode::Enter);
+        let target = app.tuning.as_ref().unwrap().target_freq();
+        assert!((target - final_target).abs() < 1e-3, "final target");
     }
 
     #[test]
