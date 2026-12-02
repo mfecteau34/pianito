@@ -432,13 +432,29 @@ impl App {
         }
     }
 
-    /// One-line summary of an unfinished session.
-    fn session_summary(session: &Session) -> String {
-        let mode = match session.mode {
+    /// A session's kind, as the menu names it.
+    fn mode_label(mode: TuningMode) -> &'static str {
+        match mode {
             TuningMode::Quick => "Quick Tune",
             TuningMode::Concert => "Concert/Fixed Pitch",
             TuningMode::Profile => "Worst Notes First",
-        };
+        }
+    }
+
+    /// A session's kind in the tuning screen's title, kept short (the
+    /// targets badge shares the top border): as the menu names it.
+    fn title_label(&self, mode: TuningMode) -> &'static str {
+        match mode {
+            TuningMode::Quick => "Quick Tune",
+            TuningMode::Concert if (self.configured_a4 - 440.0).abs() < 0.05 => "Concert Pitch",
+            TuningMode::Concert => "Fixed Pitch",
+            TuningMode::Profile => "Worst Notes First",
+        }
+    }
+
+    /// One-line summary of an unfinished session.
+    fn session_summary(session: &Session) -> String {
+        let mode = Self::mode_label(session.mode);
         format!(
             "{}, {}/88 notes done, last saved {}",
             mode,
@@ -1117,6 +1133,9 @@ impl App {
                     format!("Targets: curve {} (overrides {})", name, mode),
                     format!("Targets: curve {}", name),
                     format!("Curve: {}", name),
+                    // Narrow, beside a long title: the file alone, still
+                    // in the warning colour.
+                    name.clone(),
                     "Curve".to_string(),
                 ],
                 Theme::warning(),
@@ -1627,6 +1646,7 @@ impl App {
         tuning.set_completed_notes(current.completed_chromatic_indices);
         tuning.set_tolerance(self.tolerance);
         tuning.set_fix(current.note_index + 1);
+        tuning.set_mode_label(self.title_label(flow.session().mode));
         self.tuning = Some(tuning);
         self.out_of_tolerance_confirmed = false;
         self.status.clear(StatusId::OutOfTolerance);
@@ -2537,6 +2557,9 @@ impl App {
             );
             tuning.set_completed_notes(current.completed_chromatic_indices);
             tuning.set_tolerance(self.tolerance);
+            if let Some(flow) = &self.flow {
+                tuning.set_mode_label(self.title_label(flow.session().mode));
+            }
             // Pitch raise: the target waits for the start pitch, searched
             // where the profile measured the note.
             let cap = self.flow.as_ref().and_then(|f| f.session().raise_cap);
@@ -3441,6 +3464,37 @@ mod tests {
         assert_eq!(flow.current_note_index(), index);
         assert_eq!(names(&app), completed);
         assert!((app.current_target_freq().unwrap() - session_note).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_tuning_title_names_the_session_kind() {
+        let render = |app: &App| {
+            let mut t =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            t.draw(|f| app.render(f)).unwrap();
+            let b = t.backend().buffer();
+            (0..100).map(|x| b[(x, 0)].symbol()).collect::<String>()
+        };
+        let mut app = concert_app();
+        assert!(
+            render(&app).contains("Concert Pitch · Tuning: "),
+            "{}",
+            render(&app)
+        );
+        type_fix(&mut app, "D#6");
+        app.handle_key(KeyCode::Enter);
+        assert!(
+            render(&app).contains("Concert Pitch · Fix: D#6"),
+            "{}",
+            render(&app)
+        );
+        app.flow.as_mut().unwrap().session_mut().mode = TuningMode::Profile;
+        app.handle_key(KeyCode::Esc);
+        assert!(
+            render(&app).contains("Worst Notes First · Tuning: "),
+            "{}",
+            render(&app)
+        );
     }
 
     #[test]

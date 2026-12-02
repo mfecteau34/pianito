@@ -274,6 +274,8 @@ pub struct TuningScreen {
     raise: Option<RaiseNote>,
     /// "Fix a note": the session note (1-based) to come back to.
     fix_back: Option<usize>,
+    /// The session's kind ("Worst Notes First"), first in the title.
+    mode_label: Option<&'static str>,
 }
 
 /// Readings that must agree for the start pitch to be taken.
@@ -378,6 +380,7 @@ impl TuningScreen {
             mute_level: 0.0,
             raise: None,
             fix_back: None,
+            mode_label: None,
         }
     }
 
@@ -416,6 +419,11 @@ impl TuningScreen {
     /// order; `back_to` (1-based) is the session note to come back to.
     pub fn set_fix(&mut self, back_to: usize) {
         self.fix_back = Some(back_to);
+    }
+
+    /// The session's kind, shown first in the title.
+    pub fn set_mode_label(&mut self, label: &'static str) {
+        self.mode_label = Some(label);
     }
 
     /// Whether this screen is a "Fix a note" detour.
@@ -657,10 +665,12 @@ impl Widget for &TuningScreen {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(if self.is_fix() {
-                format!(" Fix: {} ", self.note_name)
-            } else {
-                format!(" Tuning: {} ", self.note_name)
+            .title({
+                let what = if self.is_fix() { "Fix" } else { "Tuning" };
+                match self.mode_label {
+                    Some(mode) => format!(" {} · {}: {} ", mode, what, self.note_name),
+                    None => format!(" {}: {} ", what, self.note_name),
+                }
             })
             .title_style(Theme::title());
 

@@ -205,7 +205,9 @@ Flags:
   Where the targets come from is always shown on the top border of every
   screen, next to `[O] Settings [?] Help`: `Targets: register`, or, in the
   warning colour, `Targets: curve retouche-5c.csv (overrides register)`
-  (shortened on a narrow terminal).
+  (shortened on a narrow terminal). The tuning screen's title starts with
+  the session's kind: `Worst Notes First · Tuning: D#6` (also `Quick Tune`,
+  `Concert Pitch`, `Fixed Pitch`; `· Fix: D#6` while fixing a note).
 
 ### Tuning files
 
