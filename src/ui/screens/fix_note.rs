@@ -1,5 +1,6 @@
 //! "Fix a note", from a tuning session (F): retune one note knocked out of
-//! tune by mistake (the wrong pin turned), any of the 88, all its strings,
+//! tune by mistake (the wrong pin turned), any of the 88 (picked from a
+//! list, Left/Right round the keyboard), all its strings,
 //! without touching the session's order or progress.
 
 use crossterm::event::KeyCode;
@@ -10,6 +11,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
+use crate::tuning::pitch_advice::note_name;
 use crate::ui::theme::Theme;
 
 /// What the form asks for.
@@ -24,46 +26,16 @@ pub enum FixNoteAction {
     Fix { midi: u8, ignore_cap: bool },
 }
 
-/// A note name ("D#6", "eb6", "C8") as MIDI, within the piano (A0-C8).
-pub fn parse_note(text: &str) -> Option<u8> {
-    let text = text.trim();
-    let mut chars = text.chars();
-    let pitch_class: i32 = match chars.next()?.to_ascii_uppercase() {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let rest = chars.as_str();
-    let (shift, octave) = if let Some(o) = rest.strip_prefix('#') {
-        (1, o)
-    } else if let Some(o) = rest.strip_prefix('b').or_else(|| rest.strip_prefix('♭')) {
-        (-1, o)
-    } else {
-        (0, rest)
-    };
-    if octave.is_empty() || !octave.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let octave: i32 = octave.parse().ok()?;
-    let midi = (octave + 1) * 12 + pitch_class + shift;
-    (21..=108).contains(&midi).then_some(midi as u8)
-}
-
 /// The form.
 pub struct FixNoteForm {
-    input: String,
+    /// The chosen note (MIDI, A0 = 21 ... C8 = 108).
+    midi: u8,
     /// The session's pitch-raise cap, if it is a pitch-raise session: only
     /// then is the raise-limit field shown.
     cap: Option<f32>,
     ignore_cap: bool,
     /// 0: note, 1: raise limit.
     field: usize,
-    error: Option<String>,
     /// The session note to come back to (1-based, as on screen).
     back_to: usize,
 }
@@ -73,11 +45,10 @@ impl FixNoteForm {
     /// `cap` if any.
     pub fn new(back_to: usize, cap: Option<f32>) -> Self {
         Self {
-            input: String::new(),
+            midi: 21,
             cap,
             ignore_cap: false,
             field: 0,
-            error: None,
             back_to,
         }
     }
@@ -86,41 +57,36 @@ impl FixNoteForm {
         match key {
             KeyCode::Esc => return FixNoteAction::Cancel,
             KeyCode::Enter => {
-                return match parse_note(&self.input) {
-                    Some(midi) => FixNoteAction::Fix {
-                        midi,
-                        ignore_cap: self.cap.is_some() && self.ignore_cap,
-                    },
-                    None => {
-                        self.field = 0;
-                        self.error = Some(if self.input.trim().is_empty() {
-                            "Type a note, e.g. D#6".to_string()
-                        } else {
-                            format!("Not a piano note (A0-C8): {}", self.input.trim())
-                        });
-                        FixNoteAction::None
-                    }
+                return FixNoteAction::Fix {
+                    midi: self.midi,
+                    ignore_cap: self.cap.is_some() && self.ignore_cap,
                 };
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab if self.cap.is_some() => {
                 self.field = 1 - self.field;
             }
+            // The 88 notes as a ring: left of A0 is C8, right of C8 is A0.
+            KeyCode::Left if self.field == 0 => self.step(-1),
+            KeyCode::Right if self.field == 0 => self.step(1),
+            // An octave at a time.
+            KeyCode::PageDown if self.field == 0 => self.step(-12),
+            KeyCode::PageUp if self.field == 0 => self.step(12),
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if self.field == 1 => {
                 self.ignore_cap = !self.ignore_cap;
-            }
-            KeyCode::Backspace if self.field == 0 => {
-                self.input.pop();
-                self.error = None;
-            }
-            KeyCode::Char(c) if self.field == 0 && !c.is_whitespace() => {
-                if self.input.chars().count() < 4 {
-                    self.input.push(c);
-                }
-                self.error = None;
             }
             _ => {}
         }
         FixNoteAction::None
+    }
+
+    /// Move the chosen note by `by` semitones, round the 88 keys.
+    fn step(&mut self, by: i32) {
+        self.midi = (21 + (self.midi as i32 - 21 + by).rem_euclid(88)) as u8;
+    }
+
+    /// The chosen note (MIDI).
+    pub fn midi(&self) -> u8 {
+        self.midi
     }
 
     fn lines(&self) -> Vec<Line<'static>> {
@@ -146,10 +112,13 @@ impl FixNoteForm {
             };
             Span::styled(format!("{:<13}", text), style)
         };
-        let cursor = if self.field == 0 { "_" } else { "" };
         lines.push(Line::from(vec![
             label(0, "Note"),
-            Span::raw(format!("{}{}", self.input, cursor)),
+            Span::raw(format!("< {:<3} >", note_name(self.midi))),
+            Span::styled(
+                "  Left/Right: one key, PgUp/PgDn: an octave",
+                Theme::muted(),
+            ),
         ]));
         if let Some(cap) = self.cap {
             let value = if self.ignore_cap {
@@ -159,14 +128,11 @@ impl FixNoteForm {
             };
             lines.push(Line::from(vec![label(1, "Raise limit"), Span::raw(value)]));
         }
-        lines.push(match &self.error {
-            Some(e) => Line::from(e.clone()).style(Theme::warning()),
-            None => Line::from(""),
-        });
+        lines.push(Line::from(""));
         let keys = if self.cap.is_some() {
             "[Enter] Fix  [Up/Down] Field  [Left/Right] Change  [Esc] Cancel"
         } else {
-            "[Enter] Fix  [Esc] Cancel"
+            "[Enter] Fix  [Left/Right] Note  [Esc] Cancel"
         };
         lines.push(Line::from(keys).style(Theme::muted()));
         lines
@@ -214,17 +180,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_note_names() {
-        assert_eq!(parse_note("D#6"), Some(87));
-        assert_eq!(parse_note(" eb6 "), Some(87));
-        assert_eq!(parse_note("A0"), Some(21));
-        assert_eq!(parse_note("C8"), Some(108));
-        assert_eq!(parse_note("A4"), Some(69));
-        assert_eq!(parse_note("G#0"), None, "below the piano");
-        assert_eq!(parse_note("C#8"), None, "above the piano");
-        assert_eq!(parse_note("H2"), None);
-        assert_eq!(parse_note("D#"), None);
-        assert_eq!(parse_note(""), None);
+    fn test_note_list_starts_at_a0_and_wraps_round_the_keyboard() {
+        let mut form = FixNoteForm::new(1, None);
+        assert_eq!(form.midi(), 21, "A0");
+        form.handle_key(KeyCode::Left);
+        assert_eq!(form.midi(), 108, "left of A0 is C8");
+        form.handle_key(KeyCode::Right);
+        assert_eq!(form.midi(), 21, "right of C8 is A0");
+        form.handle_key(KeyCode::PageUp);
+        assert_eq!(form.midi(), 33, "an octave up: A1");
+        form.handle_key(KeyCode::PageDown);
+        form.handle_key(KeyCode::PageDown);
+        assert_eq!(form.midi(), 97, "an octave down from A0: C#7");
+        // Letters do nothing: it is a list, not a text field.
+        form.handle_key(KeyCode::Char('q'));
+        assert_eq!(form.midi(), 97);
     }
 
     fn render(form: &FixNoteForm) -> String {
@@ -244,9 +214,11 @@ mod tests {
         assert!(text.contains("knocked out of tune by mistake"), "{text}");
         assert!(text.contains("note 26"), "{text}");
         assert!(text.contains("keep: at most +10 c"), "{text}");
-        for c in "d#6".chars() {
-            assert_eq!(form.handle_key(KeyCode::Char(c)), FixNoteAction::None);
+        assert!(text.contains("< A0  >"), "{text}");
+        for _ in 0..22 {
+            assert_eq!(form.handle_key(KeyCode::Left), FixNoteAction::None);
         }
+        assert!(render(&form).contains("< D#6 >"));
         form.handle_key(KeyCode::Down);
         form.handle_key(KeyCode::Right);
         assert!(render(&form).contains("ignore: straight to the final target"));
@@ -260,12 +232,13 @@ mod tests {
     }
 
     #[test]
-    fn test_form_refuses_a_bad_name_and_hides_the_limit_without_a_raise() {
+    fn test_form_hides_the_limit_without_a_raise() {
         let mut form = FixNoteForm::new(3, None);
         assert!(!render(&form).contains("Raise limit"));
-        form.handle_key(KeyCode::Char('X'));
-        assert_eq!(form.handle_key(KeyCode::Enter), FixNoteAction::None);
-        assert!(render(&form).contains("Not a piano note"));
+        // Up/Down don't leave the note field when it is the only one.
+        form.handle_key(KeyCode::Down);
+        form.handle_key(KeyCode::Right);
+        assert_eq!(form.midi(), 22);
         assert_eq!(form.handle_key(KeyCode::Esc), FixNoteAction::Cancel);
     }
 }

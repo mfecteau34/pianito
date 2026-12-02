@@ -3409,8 +3409,11 @@ mod tests {
     fn type_fix(app: &mut App, note: &str) {
         app.handle_key(KeyCode::Char('f'));
         assert!(app.fix_form.is_some(), "F opens the form");
-        for c in note.chars() {
-            app.handle_key(KeyCode::Char(c));
+        let midi = (21..=108u8)
+            .find(|m| crate::tuning::pitch_advice::note_name(*m) == note)
+            .unwrap();
+        while app.fix_form.as_ref().unwrap().midi() != midi {
+            app.handle_key(KeyCode::Right);
         }
     }
 
@@ -3432,7 +3435,8 @@ mod tests {
         let session_note = app.current_target_freq().unwrap();
 
         type_fix(&mut app, "D#6");
-        // Typed letters are text in the form, not tuning keys.
+        // Keys go to the form, not to the tuning screen.
+        app.handle_key(KeyCode::Char('s'));
         assert_eq!(app.state(), AppState::Tuning);
         app.handle_key(KeyCode::Enter);
         assert!(app.fix_form.is_none());
