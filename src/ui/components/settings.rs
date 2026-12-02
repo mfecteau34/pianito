@@ -73,6 +73,10 @@ pub struct SettingsView<'a> {
     rows: &'a [SettingsRow],
     /// Opened during a session: the settings are read-only here.
     in_session: bool,
+    /// The audio input's level and background noise (dBFS), drawn on the
+    /// "Audio input" row.
+    level_db: Option<f32>,
+    noise_db: Option<f32>,
 }
 
 impl<'a> SettingsView<'a> {
@@ -81,7 +85,17 @@ impl<'a> SettingsView<'a> {
         Self {
             rows,
             in_session: false,
+            level_db: None,
+            noise_db: None,
         }
+    }
+
+    /// The audio input's current `level` and background `noise` (dBFS),
+    /// shown as a level meter on the "Audio input" row.
+    pub fn input_meter(mut self, level: Option<f32>, noise: Option<f32>) -> Self {
+        self.level_db = level;
+        self.noise_db = noise;
+        self
     }
 
     /// Opened during a session (profiling, tuning...): the footer says
@@ -102,6 +116,55 @@ const FOOTER: &str = "Set with CLI flags; saved in the tuning file.  [O] or [Esc
 /// Footer under the rows during a session.
 const SESSION_FOOTER: &str =
     "Read-only during a session: change them from the menu (O).  [O] or [Esc] Close";
+
+/// The row the level meter is drawn on.
+const METER_ROW: &str = "Audio input";
+/// Cells in the level meter's bar.
+const METER_BAR: usize = 16;
+/// Horizontal eighth blocks, for the bar's last, partly filled cell.
+const EIGHTHS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+
+/// The level meter: a bar filling left to right from -60 dB to 0 dB, the
+/// level in dB, then (`with_noise`) the background noise. Green, yellow
+/// from -12 dB (loud), red from -3 dB (about to clip).
+pub(crate) fn meter_spans(level: f32, noise: Option<f32>, with_noise: bool) -> Vec<Span<'static>> {
+    let floor = crate::audio::level::FLOOR_DB;
+    let fill = ((level - floor) / -floor).clamp(0.0, 1.0) * METER_BAR as f32;
+    let full = fill.floor() as usize;
+    let mut bar: String = "█".repeat(full);
+    if full < METER_BAR {
+        let eighths = ((fill - full as f32) * 8.0) as usize;
+        if eighths > 0 {
+            bar.push(EIGHTHS[eighths - 1]);
+        }
+    }
+    let empty = METER_BAR - bar.chars().count();
+    let style = if level >= -3.0 {
+        Theme::out_of_tune()
+    } else if level >= -12.0 {
+        Theme::warning()
+    } else {
+        Theme::in_tune()
+    };
+    let mut spans = vec![
+        Span::styled("▕", Theme::muted()),
+        Span::styled(bar, style),
+        Span::styled(" ".repeat(empty), Theme::muted()),
+        Span::styled("▏", Theme::muted()),
+        Span::raw(format!("{:>4.0} dB", level)),
+    ];
+    if let (true, Some(noise)) = (with_noise, noise) {
+        spans.push(Span::styled(
+            format!("  noise {:.0} dB", noise),
+            Theme::muted(),
+        ));
+    }
+    spans
+}
+
+pub(crate) fn spans_width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.width()).sum()
+}
 
 /// Widest the popup gets on a large terminal.
 const MAX_POPUP_WIDTH: u16 = 110;
@@ -126,16 +189,49 @@ impl Widget for SettingsView<'_> {
             Span::styled("Value", Theme::muted()),
         ])];
         for (label, source, value) in self.rows {
-            for (i, part) in wrap_value(value, value_width).into_iter().enumerate() {
+            let parts = wrap_value(value, value_width);
+            // The level meter: right of the value when both fit, else on
+            // its own line under it (without the noise if need be).
+            let meter = match self.level_db {
+                Some(level) if *label == METER_ROW => Some(level),
+                _ => None,
+            };
+            let mut beside: Option<Vec<Span>> = None;
+            let mut below: Option<Vec<Span>> = None;
+            if let Some(level) = meter {
+                let full = meter_spans(level, self.noise_db, true);
+                let first = parts[0].chars().count();
+                if parts.len() == 1 && first + 2 + spans_width(&full) <= value_width {
+                    let pad = value_width - first - spans_width(&full);
+                    let mut spans = vec![Span::raw(" ".repeat(pad))];
+                    spans.extend(full);
+                    beside = Some(spans);
+                } else if spans_width(&full) <= value_width {
+                    below = Some(full);
+                } else {
+                    let short = meter_spans(level, None, false);
+                    if spans_width(&short) <= value_width {
+                        below = Some(short);
+                    }
+                }
+            }
+            for (i, part) in parts.into_iter().enumerate() {
                 lines.push(if i == 0 {
-                    Line::from(vec![
+                    let mut spans = vec![
                         Span::styled(format!("{:<LABEL_WIDTH$}", label), Theme::accent()),
                         Span::styled(format!("{:<SOURCE_WIDTH$}", source), Theme::muted()),
                         Span::raw(part),
-                    ])
+                    ];
+                    spans.extend(beside.take().unwrap_or_default());
+                    Line::from(spans)
                 } else {
                     Line::from(vec![Span::raw(indent.clone()), Span::raw(part)])
                 });
+            }
+            if let Some(spans) = below {
+                let mut line = vec![Span::raw(indent.clone())];
+                line.extend(spans);
+                lines.push(Line::from(line));
             }
         }
 
@@ -313,6 +409,104 @@ mod tests {
             assert!(overlay.handle_key(key), "{:?} must be consumed", key);
             assert!(overlay.is_open(), "{:?} must not close", key);
         }
+    }
+
+    fn render_meter(width: u16, level: f32) -> String {
+        let rows = vec![(
+            "Audio input",
+            "system default",
+            "H1essential @ 48000 Hz".to_string(),
+        )];
+        let area = Rect::new(0, 0, width, 12);
+        let mut buf = Buffer::empty(area);
+        SettingsView::new(&rows)
+            .input_meter(Some(level), Some(-52.0))
+            .render(area, &mut buf);
+        (0..12)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_meter_fills_left_to_right() {
+        let bar = |level: f32| -> String { meter_spans(level, None, false)[1].content.to_string() };
+        assert_eq!(bar(-60.0), "");
+        assert_eq!(bar(0.0), "█".repeat(METER_BAR));
+        // Half way: -30 dB fills 8 of the 16 cells.
+        assert_eq!(bar(-30.0), "█".repeat(8));
+        // A partly filled last cell: -28 dB is 8.53 cells, half of the ninth.
+        assert_eq!(bar(-28.0), format!("{}▌", "█".repeat(8)));
+        // The bar keeps its width, filled or not.
+        for level in [-60.0, -41.3, -28.0, 0.0] {
+            assert_eq!(
+                spans_width(&meter_spans(level, None, false)),
+                2 + METER_BAR + 7
+            );
+        }
+    }
+
+    #[test]
+    fn test_meter_colour_warns_before_clipping() {
+        let style = |level: f32| meter_spans(level, None, false)[1].style;
+        assert_eq!(style(-30.0), Theme::in_tune());
+        assert_eq!(style(-8.0), Theme::warning());
+        assert_eq!(style(-1.0), Theme::out_of_tune());
+    }
+
+    #[test]
+    fn test_meter_beside_the_input_on_a_wide_terminal() {
+        let text = render_meter(120, -18.0);
+        let row = text
+            .lines()
+            .find(|l| l.contains("H1essential"))
+            .expect("input row");
+        assert!(row.contains("-18 dB"), "{text}");
+        assert!(row.contains("noise -52 dB"), "{text}");
+    }
+
+    #[test]
+    fn test_meter_under_the_input_when_narrow() {
+        let text = render_meter(80, -18.0);
+        let row = text.lines().find(|l| l.contains("H1essential")).unwrap();
+        assert!(!row.contains("dB"), "{text}");
+        let next = text
+            .lines()
+            .skip_while(|l| !l.contains("H1essential"))
+            .nth(1)
+            .unwrap();
+        assert!(next.contains("-18 dB"), "{text}");
+        assert!(next.contains("noise -52 dB"), "{text}");
+        // Narrower still: the noise goes first, the input's name is never cut.
+        let text = render_meter(64, -18.0);
+        assert!(text.contains("H1essential @ 48000 Hz"), "{text}");
+        assert!(text.contains("-18 dB"), "{text}");
+        assert!(!text.contains("noise"), "{text}");
+    }
+
+    #[test]
+    fn test_no_meter_on_other_rows_or_before_a_read() {
+        let rows = vec![("Stretch", "--stretch", "register".to_string())];
+        let area = Rect::new(0, 0, 120, 10);
+        let mut buf = Buffer::empty(area);
+        SettingsView::new(&rows)
+            .input_meter(Some(-18.0), Some(-52.0))
+            .render(area, &mut buf);
+        let text: String = (0..10)
+            .flat_map(|y| (0..120).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol().to_string())
+            .collect();
+        assert!(!text.contains("dB"));
+        assert!(!render_to_string(
+            &[("Audio input", "system default", "H1".to_string())],
+            120,
+            10
+        )
+        .contains("dB"));
     }
 
     #[test]

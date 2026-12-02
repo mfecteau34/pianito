@@ -108,6 +108,10 @@ pub struct SettingsForm {
     /// Read-only lines under the fields: what is in use (audio input,
     /// config file...).
     info: Vec<String>,
+    /// The audio input's level and background noise (dBFS), drawn at the
+    /// right of the first "in use" line (the audio input's).
+    level_db: Option<f32>,
+    noise_db: Option<f32>,
     focus: usize,
     error: Option<String>,
 }
@@ -194,6 +198,8 @@ impl SettingsForm {
             confirm_delete: false,
             deletions: Vec::new(),
             info: Vec::new(),
+            level_db: None,
+            noise_db: None,
             focus: 0,
             error: None,
         }
@@ -203,6 +209,13 @@ impl SettingsForm {
     pub fn with_info(mut self, info: Vec<String>) -> Self {
         self.info = info;
         self
+    }
+
+    /// The audio input's current `level` and background `noise` (dBFS),
+    /// updated every frame.
+    pub fn set_input_meter(&mut self, level: Option<f32>, noise: Option<f32>) {
+        self.level_db = level;
+        self.noise_db = noise;
     }
 
     fn cycle(&mut self, forward: bool) {
@@ -657,13 +670,27 @@ impl Widget for &SettingsForm {
         let room = bottom.height.saturating_sub(1 + hint_rows + 1);
         let shown = self.info.len().min(room as usize);
         for (i, line) in self.info.iter().take(shown).enumerate() {
-            buf.set_stringn(
-                bottom.x,
-                keys_y - shown as u16 + i as u16,
-                line,
-                bottom.width as usize,
-                Theme::muted(),
-            );
+            let y = keys_y - shown as u16 + i as u16;
+            buf.set_stringn(bottom.x, y, line, bottom.width as usize, Theme::muted());
+            // The level meter at the right of the audio input's line, with
+            // the noise if there is room, without it if not.
+            if let (0, Some(level)) = (i, self.level_db) {
+                use crate::ui::components::settings::{meter_spans, spans_width};
+                let room = (bottom.width as usize).saturating_sub(line.chars().count() + 2);
+                let meter = [true, false]
+                    .into_iter()
+                    .map(|noise| meter_spans(level, self.noise_db, noise))
+                    .find(|spans| spans_width(spans) <= room);
+                if let Some(spans) = meter {
+                    let width = spans_width(&spans) as u16;
+                    buf.set_line(
+                        bottom.x + bottom.width - width,
+                        y,
+                        &Line::from(spans),
+                        width,
+                    );
+                }
+            }
         }
         let top = Rect::new(
             bottom.x,

@@ -6,7 +6,7 @@ use clap::ValueEnum;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{layout::Rect, widgets::Paragraph, Frame};
 
-use crate::audio::{PartialAnalyzer, PitchDetector, SilenceWatchdog};
+use crate::audio::{LevelMeter, PartialAnalyzer, PitchDetector, SilenceWatchdog};
 use crate::config::EffectiveConfig;
 use crate::tuning::flow::TuningFlow;
 use crate::tuning::order::TuningOrder;
@@ -164,6 +164,8 @@ pub struct App {
     resume: bool,
     /// Name of the audio input device, set by `main` once it is open.
     input_device: Option<String>,
+    /// The audio input's level, for the settings overlay's meter.
+    input_meter: LevelMeter,
     /// Sample rate of the active audio input. Defaults to a placeholder
     /// until `main` calls `set_sample_rate` once the real device is open;
     /// only used to size the partial analyzer's register window (issue #22).
@@ -250,6 +252,7 @@ impl App {
             profile_path: None,
             resume: false,
             input_device: None,
+            input_meter: LevelMeter::new(),
             sample_rate: Self::DEFAULT_SAMPLE_RATE,
             partial_analyzer: PartialAnalyzer::new(Self::DEFAULT_SAMPLE_RATE),
             out_of_tolerance_confirmed: false,
@@ -525,6 +528,8 @@ impl App {
                 let choices = self.profile_choices(file.as_ref());
                 let info = self.settings_info();
                 self.files.start_settings(index, choices, info);
+                self.files
+                    .set_input_meter(self.input_meter.level_db(), self.input_meter.noise_db());
             }
             FilesAction::SettingsCancelled => {
                 if std::mem::take(&mut self.settings_from_menu) {
@@ -1219,6 +1224,14 @@ impl App {
     /// error-free stream) lets it elapse.
     pub fn observe_audio_signal(&mut self, has_signal: bool, now: Instant) {
         self.watchdog.observe(has_signal, now);
+    }
+
+    /// Feed the audio input's latest `peak` and `rms` (full scale = 1.0)
+    /// to the settings overlay's level meter.
+    pub fn observe_input_level(&mut self, peak: f32, rms: f32, now: Instant) {
+        self.input_meter.observe(peak, rms, now);
+        self.files
+            .set_input_meter(self.input_meter.level_db(), self.input_meter.noise_db());
     }
 
     /// Per-render-tick upkeep for time-driven state: raises or clears the
@@ -3063,7 +3076,12 @@ impl App {
         if self.settings.is_open() {
             let rows = self.settings_rows();
             let in_session = !matches!(self.state, AppState::Files | AppState::ModeSelect);
-            frame.render_widget(SettingsView::new(&rows).in_session(in_session), area);
+            frame.render_widget(
+                SettingsView::new(&rows)
+                    .in_session(in_session)
+                    .input_meter(self.input_meter.level_db(), self.input_meter.noise_db()),
+                area,
+            );
         }
     }
 
@@ -5328,6 +5346,45 @@ mod tuning_file_tests {
         assert!(text.contains("In use: audio input"), "{text}");
         app.handle_key_event(key(KeyCode::Esc));
         assert_eq!(app.state(), AppState::ModeSelect);
+    }
+
+    #[test]
+    fn test_input_level_meter_in_the_settings_form_and_the_overlay() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("Piano", "", base())).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.set_input_device("H1essential");
+        let now = Instant::now();
+        // The room, then a tap on the microphone (peak 0.125: -18 dB).
+        app.observe_input_level(0.003, 0.0025, now);
+        app.observe_input_level(0.125, 0.05, now + Duration::from_millis(50));
+
+        // The settings form (from the list): on the audio input's line.
+        app.handle_key_event(key(KeyCode::Char('o')));
+        let text = render_text(&app, 120, 30);
+        let row = text
+            .lines()
+            .find(|l| l.contains("In use: audio input"))
+            .expect("in use line");
+        assert!(row.contains("-18 dB"), "{text}");
+        assert!(row.contains("noise -52 dB"), "{text}");
+        // Live: the form follows the level while it is open.
+        app.observe_input_level(1.0, 0.5, now + Duration::from_millis(100));
+        assert!(render_text(&app, 120, 30).contains("   0 dB"));
+        app.handle_key_event(key(KeyCode::Esc));
+
+        // The read-only overlay during a session.
+        app.handle_key_event(key(KeyCode::Enter));
+        app.handle_key_event(key(KeyCode::Enter));
+        app.settings.handle_key(KeyCode::Char('o'));
+        assert!(app.settings.is_open());
+        let text = render_text(&app, 120, 40);
+        let row = text
+            .lines()
+            .find(|l| l.contains("H1essential"))
+            .expect("audio input row");
+        assert!(row.contains("noise -52 dB"), "{text}");
     }
 
     #[test]

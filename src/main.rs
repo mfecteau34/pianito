@@ -400,6 +400,8 @@ fn run_interactive(
         // progress every frame, regardless of whether a pitch arrived this
         // tick.
         app.observe_audio_signal(worker.has_signal(), now);
+        let (peak, rms) = worker.input_level();
+        app.observe_input_level(peak, rms, now);
         app.tick(now);
 
         // Lock beep: the app requests at most one per strike

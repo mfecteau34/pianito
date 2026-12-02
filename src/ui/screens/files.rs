@@ -318,6 +318,14 @@ impl FilesScreen {
         }
     }
 
+    /// Pass the audio input's `level` and `noise` (dBFS) to the settings
+    /// form's level meter, when it is open.
+    pub fn set_input_meter(&mut self, level: Option<f32>, noise: Option<f32>) {
+        if let Mode::Settings { form, .. } = &mut self.mode {
+            form.set_input_meter(level, noise);
+        }
+    }
+
     /// Select the file with `id`, if listed.
     pub fn select_id(&mut self, id: &str) -> Option<usize> {
         let index = self.entries.iter().position(|e| e.file.id == id)?;

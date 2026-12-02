@@ -6,7 +6,7 @@
 //! dedicated thread that runs at its own pace; the render loop reads
 //! whatever the worker most recently produced and ticks independently.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -130,6 +130,10 @@ pub struct PitchWorker {
     /// preserved untouched - `Silence` fires once and can't feed a
     /// continuous watchdog without false-positiving a resting mic.
     signal: Arc<AtomicBool>,
+    /// The most recent mic read's peak and RMS (f32 bits, full scale =
+    /// 1.0), for the settings overlay's input level meter.
+    peak: Arc<AtomicU32>,
+    rms: Arc<AtomicU32>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -161,6 +165,9 @@ impl PitchWorker {
         // can't trigger a spurious hint inside the timeout window.
         let signal = Arc::new(AtomicBool::new(false));
         let signal_thread = Arc::clone(&signal);
+        let peak = Arc::new(AtomicU32::new(0));
+        let rms = Arc::new(AtomicU32::new(0));
+        let (peak_thread, rms_thread) = (Arc::clone(&peak), Arc::clone(&rms));
 
         let handle = thread::spawn(move || {
             let detector = PitchDetector::new(sample_rate).with_target_band_cents(band_cents);
@@ -206,6 +213,9 @@ impl PitchWorker {
                 // detection below: signal can be present with no confident
                 // pitch (a struck note's noisy attack, a quiet room's floor).
                 signal_thread.store(super::watchdog::has_signal(slice), Ordering::Relaxed);
+                let (read_peak, read_rms) = super::level::peak_and_rms(slice);
+                peak_thread.store(read_peak.to_bits(), Ordering::Relaxed);
+                rms_thread.store(read_rms.to_bits(), Ordering::Relaxed);
                 let detection = match target {
                     Some(t) => detector.detect_for_target(slice, t),
                     None => detector.detect(slice),
@@ -248,6 +258,8 @@ impl PitchWorker {
             target_tx,
             running,
             signal,
+            peak,
+            rms,
             handle: Some(handle),
         }
     }
@@ -276,6 +288,15 @@ impl PitchWorker {
     /// only exact-zero frames (a dead but error-free input).
     pub fn has_signal(&self) -> bool {
         self.signal.load(Ordering::Relaxed)
+    }
+
+    /// The most recent mic read's peak and RMS (full scale = 1.0); zero
+    /// before the first read.
+    pub fn input_level(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.peak.load(Ordering::Relaxed)),
+            f32::from_bits(self.rms.load(Ordering::Relaxed)),
+        )
     }
 }
 
