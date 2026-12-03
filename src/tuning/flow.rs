@@ -77,7 +77,15 @@ impl TuningFlow {
         temperament: Temperament,
         stretch: Option<StretchCurve>,
     ) -> Self {
-        let current_note_idx = session.current_note_index;
+        let mut session = session;
+        let mut current_note_idx = session.current_note_index;
+        // Past the end of a list shorter than the keyboard (Worst Notes
+        // First skips the notes already in tune): finished. Sessions saved
+        // before this was handled kept counting past it.
+        if current_note_idx >= tuning_order.len() {
+            current_note_idx = tuning_order.len();
+            session.current_note_index = NOTE_COUNT;
+        }
         Self {
             session,
             tuning_order,
@@ -105,7 +113,7 @@ impl TuningFlow {
 
     /// Whether every note has been visited (session finished).
     pub fn is_finished(&self) -> bool {
-        self.current_note_idx >= NOTE_COUNT
+        self.current_note_idx >= self.tuning_order.len()
     }
 
     /// Target frequency for a MIDI note: equal temperament plus the
@@ -193,7 +201,13 @@ impl TuningFlow {
         self.current_note_idx += 1;
         self.session.current_note_index = self.current_note_idx;
         self.in_tune_latched = false;
-        self.is_finished()
+        let finished = self.is_finished();
+        if finished {
+            // Stored complete (the session counts the whole keyboard), even
+            // when the list was shorter.
+            self.session.current_note_index = NOTE_COUNT;
+        }
+        finished
     }
 
     /// Step back to the previous note (no-op, returns `false`, at note 0).
@@ -289,6 +303,50 @@ mod tests {
         assert!(flow.is_finished());
         assert_eq!(flow.session().current_note_index, 88);
         assert!(flow.session().is_complete());
+    }
+
+    /// Worst Notes First's list: only the notes beyond the touch-up
+    /// threshold (here 3 of the 88).
+    fn short_order() -> TuningOrder {
+        let mut deviations = vec![Some(0.5f32); 88];
+        deviations[18] = Some(-12.0); // D#2
+        deviations[50] = Some(8.0);
+        deviations[64] = Some(-6.0); // C#6
+        TuningOrder::from_deviations_beyond(&deviations, 3.0)
+    }
+
+    #[test]
+    fn test_a_shorter_list_finishes_at_its_last_note() {
+        let order = short_order();
+        let len = order.len();
+        assert!(len < 88);
+        let mut flow = TuningFlow::new(
+            TuningMode::Profile,
+            order,
+            Temperament::with_a4(440.0),
+            None,
+        );
+        for _ in 0..len - 1 {
+            assert!(!flow.confirm_current_note(0.5));
+        }
+        assert!(flow.current_note().is_some(), "the last note is shown");
+        assert!(flow.confirm_current_note(0.9), "the last note finishes it");
+        assert!(flow.is_finished());
+        assert_eq!(flow.session().completed_notes.len(), len);
+        assert!(flow.session().is_complete(), "saved as finished");
+    }
+
+    #[test]
+    fn test_resuming_a_session_counted_past_its_list_is_finished() {
+        // Saved before the fix: 34 notes done, the index kept counting to 41.
+        let order = short_order();
+        let mut session = Session::new(TuningMode::Profile, 440.0);
+        session.current_note_index = order.len() + 7;
+        let flow = TuningFlow::resume(session, order, Temperament::with_a4(440.0), None);
+        assert!(flow.is_finished());
+        assert!(flow.current_note().is_none());
+        assert!(flow.session().is_complete());
+        assert!(!flow.session().is_resumable());
     }
 
     #[test]

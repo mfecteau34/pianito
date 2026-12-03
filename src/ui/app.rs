@@ -2924,6 +2924,9 @@ impl App {
         }
         self.complete = Some(complete);
         self.state = AppState::Complete;
+        // Stored finished, so it isn't offered to resume (a session resumed
+        // already past the end of its list reaches here without a save).
+        self.autosave_session();
     }
 
     /// Persist the current session, capturing failures for display instead
@@ -3748,6 +3751,29 @@ mod tests {
             1,
             "the next note needs its own warning first"
         );
+    }
+
+    #[test]
+    fn test_worst_notes_first_finishes_after_its_last_note() {
+        // A shorter list than the keyboard (notes already in tune left
+        // out): Space on the last note's last string ends the session, it
+        // doesn't stay on that note.
+        let mut deviations = vec![Some(0.5f32); 88];
+        deviations[18] = Some(-12.0); // D#2, a bichord
+        deviations[64] = Some(-6.0);
+        let order = TuningOrder::from_deviations_beyond(&deviations, 3.0);
+        let len = order.len();
+        assert!(len < 88);
+        let mut app = App::new();
+        app.start_tuning(TuningMode::Profile, order);
+        for _ in 0..len {
+            assert_eq!(app.state(), AppState::Tuning);
+            confirm_note_fully(&mut app);
+        }
+        assert_eq!(app.state(), AppState::Complete);
+        let session = app.flow.as_ref().unwrap().session();
+        assert_eq!(session.completed_notes.len(), len);
+        assert!(session.is_complete());
     }
 
     #[test]
