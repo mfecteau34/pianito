@@ -157,7 +157,9 @@ Flags:
   before the interface if the file can't be read or fitted, or if the
   stretch mode doesn't use a profile.
 - `--tolerance <CENTS>` (default 2, range 0.5-50) sets the in-tune zone,
-  in cents either side of the target: the meter's green zone, the lock
+  in cents either side of the target: the meter's green zone and the
+  needle's colour (green inside it, yellow up to 15 c or 3 tolerances,
+  red beyond), the lock
   (and its beep), the warning when you confirm a note outside it, and the
   end-of-session breakdown. It overrides `tolerance` in the config file.
   The default is 2 because on a piano a 5-cent error already beats

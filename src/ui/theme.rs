@@ -130,12 +130,19 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 
-    /// Get color based on cents deviation.
+    /// Get color based on cents deviation, at the default 5-cent tolerance.
     pub fn color_for_cents(cents: f32) -> Color {
+        Self::color_for_cents_within(cents, 5.0)
+    }
+
+    /// Color for `cents` off at an in-tune `tolerance`: green inside it
+    /// (exactly where Space confirms), yellow up to 15 c (or 3 tolerances if
+    /// wider), red beyond.
+    pub fn color_for_cents_within(cents: f32, tolerance: f32) -> Color {
         let abs_cents = cents.abs();
-        let raw = if abs_cents <= 5.0 {
+        let raw = if abs_cents <= tolerance {
             Self::IN_TUNE
-        } else if abs_cents <= 15.0 {
+        } else if abs_cents <= (3.0 * tolerance).max(15.0) {
             Self::WARNING
         } else {
             Self::OUT_OF_TUNE
@@ -146,6 +153,11 @@ impl Theme {
     /// Get style based on cents deviation.
     pub fn style_for_cents(cents: f32) -> Style {
         Style::default().fg(Self::color_for_cents(cents))
+    }
+
+    /// Style for `cents` off at an in-tune `tolerance`.
+    pub fn style_for_cents_within(cents: f32, tolerance: f32) -> Style {
+        Style::default().fg(Self::color_for_cents_within(cents, tolerance))
     }
 }
 
@@ -202,6 +214,31 @@ impl Shortcuts {
     /// Format a shortcut with its action.
     pub fn format(key: &str, action: &str) -> String {
         format!("{} {}", key, action)
+    }
+}
+
+#[cfg(test)]
+mod cents_colour_tests {
+    use super::*;
+
+    #[test]
+    fn test_colour_follows_the_tolerance() {
+        let green = Theme::resolved(Theme::IN_TUNE);
+        let yellow = Theme::resolved(Theme::WARNING);
+        let red = Theme::resolved(Theme::OUT_OF_TUNE);
+        // A 2-cent tolerance: 3 c off is not green (Space won't confirm it).
+        assert_eq!(Theme::color_for_cents_within(1.9, 2.0), green);
+        assert_eq!(Theme::color_for_cents_within(-2.0, 2.0), green);
+        assert_eq!(Theme::color_for_cents_within(3.0, 2.0), yellow);
+        assert_eq!(Theme::color_for_cents_within(-14.0, 2.0), yellow);
+        assert_eq!(Theme::color_for_cents_within(16.0, 2.0), red);
+        // A wide tolerance keeps a yellow band of 3 tolerances.
+        assert_eq!(Theme::color_for_cents_within(25.0, 10.0), yellow);
+        assert_eq!(Theme::color_for_cents_within(31.0, 10.0), red);
+        // The default 5 c: as before.
+        assert_eq!(Theme::color_for_cents(5.0), green);
+        assert_eq!(Theme::color_for_cents(6.0), yellow);
+        assert_eq!(Theme::color_for_cents(15.5), red);
     }
 }
 

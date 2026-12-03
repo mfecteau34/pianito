@@ -271,7 +271,7 @@ impl Widget for Meter {
 
         // Draw the indicator if detecting
         if self.detecting {
-            let style = Theme::style_for_cents(self.cents);
+            let style = Theme::style_for_cents_within(self.cents, self.tolerance);
 
             // Fading needle trail (issue #32): reserve the meter's top row
             // for it, but only when there's actually trail history to draw
@@ -291,7 +291,8 @@ impl Widget for Meter {
                         .round()
                         .clamp(area.x as f32, (area.x + area.width - 1) as f32)
                         as u16;
-                    let mut trail_style = Theme::style_for_cents(trail_cents);
+                    let mut trail_style =
+                        Theme::style_for_cents_within(trail_cents, self.tolerance);
                     if weight < 1.0 {
                         trail_style = trail_style.add_modifier(Modifier::DIM);
                     }
@@ -460,7 +461,7 @@ impl Widget for CompactMeter {
         }
 
         // Draw indicator using logarithmic scale
-        let style = Theme::style_for_cents(self.cents);
+        let style = Theme::style_for_cents_within(self.cents, self.tolerance);
         let clamped = self.cents.clamp(-max_cents, max_cents);
         let offset = Meter::log_position(clamped, max_cents, half_width, self.tolerance);
         let indicator_x = (center as f32 + offset) as u16;
@@ -535,6 +536,29 @@ impl Widget for MuteLevel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_needle_is_green_only_inside_the_tolerance() {
+        let colours = |cents: f32, tolerance: f32| {
+            let area = Rect::new(0, 0, 60, 9);
+            let mut buf = Buffer::empty(area);
+            Meter::new(cents)
+                .tolerance(tolerance)
+                .detecting(true)
+                .render(area, &mut buf);
+            (0..9)
+                .flat_map(|y| (0..60).map(move |x| (x, y)))
+                .map(|(x, y)| buf[(x, y)].fg)
+                .collect::<Vec<_>>()
+        };
+        let green = Theme::resolved(Theme::IN_TUNE);
+        let yellow = Theme::resolved(Theme::WARNING);
+        // 3 c off at a 2-cent tolerance: yellow, not green.
+        let off = colours(3.0, 2.0);
+        assert!(off.contains(&yellow));
+        assert!(!off.contains(&green));
+        assert!(colours(1.5, 2.0).contains(&green));
+    }
 
     #[test]
     fn test_scale_labels_are_in_cents_and_stay_inside_the_area() {
