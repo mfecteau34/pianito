@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::tuning::notes::Stringing;
 use crate::tuning::profile::PianoProfile;
 use crate::tuning::stretch::{StretchCurve, StretchMode};
 
@@ -147,6 +148,9 @@ pub struct TuningSettings {
     /// target (0: every note).
     #[serde(default = "default_touch_up")]
     pub touch_up: f32,
+    /// How many strings each note has (where 2 and 3 strings start).
+    #[serde(default)]
+    pub stringing: Stringing,
     /// Stretch mode.
     pub stretch: StretchMode,
     /// Lock beep.
@@ -223,6 +227,8 @@ pub struct SettingOverrides {
     pub raise_wait_days: Option<u32>,
     /// `--touch-up`.
     pub touch_up: Option<f32>,
+    /// `--strings`.
+    pub stringing: Option<Stringing>,
     /// `--stretch`.
     pub stretch: Option<StretchMode>,
     /// `--beep` (`Some(true)`) / `--no-beep` (`Some(false)`).
@@ -265,6 +271,9 @@ impl SettingOverrides {
         }
         if self.touch_up.is_some() {
             names.push("--touch-up");
+        }
+        if self.stringing.is_some() {
+            names.push("--strings");
         }
         if self.stretch.is_some() {
             names.push("--stretch");
@@ -314,6 +323,7 @@ impl SettingOverrides {
         set!(raise_cap, "--raise-cap");
         set!(raise_wait_days, "--raise-wait");
         set!(touch_up, "--touch-up");
+        set!(stringing, "--strings");
         set!(stretch, "--stretch");
         set!(beep, "--beep");
         set!(quick_mode, "--quick");
@@ -459,6 +469,7 @@ mod tests {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             stretch: StretchMode::Railsback,
             beep: false,
             quick_mode: false,
@@ -581,6 +592,28 @@ mod tests {
         };
         overrides.apply(&mut s);
         assert!(s.target_curve.is_none() && s.profile.is_none());
+    }
+
+    #[test]
+    fn test_old_settings_load_with_the_default_stringing() {
+        let mut value = serde_json::to_value(settings()).unwrap();
+        value.as_object_mut().unwrap().remove("stringing");
+        let loaded: TuningSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.stringing, Stringing::default());
+    }
+
+    #[test]
+    fn test_strings_option_is_saved_into_the_file() {
+        let mut s = settings();
+        let willis = Stringing::parse("C2,G3").unwrap();
+        let overrides = SettingOverrides {
+            stringing: Some(willis),
+            ..Default::default()
+        };
+        assert_eq!(overrides.names(), vec!["--strings"]);
+        assert_eq!(overrides.apply(&mut s), vec!["--strings"]);
+        assert_eq!(s.stringing, willis);
+        assert!(overrides.apply(&mut s).is_empty(), "already saved");
     }
 
     #[test]

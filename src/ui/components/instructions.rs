@@ -12,11 +12,13 @@ use crate::ui::theme::Theme;
 /// Step in the tuning process for multi-string notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TuningStep {
-    // Bichord (2 strings) - 2 steps
+    // Bichord (2 strings) - 3 steps
     /// Mute the right string.
     MuteBichord,
-    /// Tune left string to pitch, then right to match.
+    /// Tune the left string to pitch.
     TuneBichord,
+    /// Unmute the right string and tune it to the left one.
+    TuneBichordRight,
 
     // Trichord (3 strings) - 4 steps
     /// Mute outer strings.
@@ -47,7 +49,7 @@ impl TuningStep {
     /// Get total steps for this string type.
     pub fn total_steps(&self) -> u8 {
         match self {
-            Self::MuteBichord | Self::TuneBichord => 2,
+            Self::MuteBichord | Self::TuneBichord | Self::TuneBichordRight => 3,
             Self::MuteOuter | Self::TuneCenter | Self::TuneLeft | Self::TuneRight => 4,
         }
     }
@@ -57,6 +59,7 @@ impl TuningStep {
         match self {
             Self::MuteBichord => 1,
             Self::TuneBichord => 2,
+            Self::TuneBichordRight => 3,
             Self::MuteOuter => 1,
             Self::TuneCenter => 2,
             Self::TuneLeft => 3,
@@ -69,6 +72,7 @@ impl TuningStep {
         match self {
             Self::MuteBichord => "Mute right string",
             Self::TuneBichord => "Tune left string",
+            Self::TuneBichordRight => "Tune right string",
             Self::MuteOuter => "Mute outer strings",
             Self::TuneCenter => "Tune center string",
             Self::TuneLeft => "Tune left string",
@@ -80,7 +84,8 @@ impl TuningStep {
     pub fn instruction(&self) -> &'static str {
         match self {
             Self::MuteBichord => "Use a felt wedge or rubber mute to mute the right string. Only the left string should sound.",
-            Self::TuneBichord => "Tune the left string to pitch. Then remove the mute and tune the right string to match.",
+            Self::TuneBichord => "Tune the left string to the target pitch using the meter.",
+            Self::TuneBichordRight => "Remove the mute. Tune the right string to match the left one until you hear no beats.",
             Self::MuteOuter => "Use felt strip or rubber mutes to mute the outer strings. Only the center string should sound.",
             Self::TuneCenter => "Tune the center string to the target pitch using the meter.",
             Self::TuneLeft => "Unmute the left string. Tune it to match the center string until you hear no beats.",
@@ -92,7 +97,8 @@ impl TuningStep {
     pub fn next(&self) -> Option<Self> {
         match self {
             Self::MuteBichord => Some(Self::TuneBichord),
-            Self::TuneBichord => None,
+            Self::TuneBichord => Some(Self::TuneBichordRight),
+            Self::TuneBichordRight => None,
             Self::MuteOuter => Some(Self::TuneCenter),
             Self::TuneCenter => Some(Self::TuneLeft),
             Self::TuneLeft => Some(Self::TuneRight),
@@ -105,6 +111,7 @@ impl TuningStep {
         match self {
             Self::MuteBichord => None,
             Self::TuneBichord => Some(Self::MuteBichord),
+            Self::TuneBichordRight => Some(Self::TuneBichord),
             Self::MuteOuter => None,
             Self::TuneCenter => Some(Self::MuteOuter),
             Self::TuneLeft => Some(Self::TuneCenter),
@@ -276,11 +283,15 @@ mod tests {
     }
 
     #[test]
-    fn test_bichord_chain_is_exactly_two_steps() {
+    fn test_bichord_chain_is_mute_then_one_step_per_string() {
         let chain = walk(TuningStep::first_for_strings(2).unwrap());
         assert_eq!(
             chain,
-            vec![TuningStep::MuteBichord, TuningStep::TuneBichord]
+            vec![
+                TuningStep::MuteBichord,
+                TuningStep::TuneBichord,
+                TuningStep::TuneBichordRight
+            ]
         );
         assert_eq!(chain.last().unwrap().next(), None);
     }
@@ -330,6 +341,7 @@ mod tests {
         assert!(TuningStep::MuteBichord.is_muting());
         assert!(TuningStep::MuteOuter.is_muting());
         assert!(!TuningStep::TuneBichord.is_muting());
+        assert!(!TuningStep::TuneBichordRight.is_muting());
         assert!(!TuningStep::TuneCenter.is_muting());
         assert!(!TuningStep::TuneLeft.is_muting());
         assert!(!TuningStep::TuneRight.is_muting());

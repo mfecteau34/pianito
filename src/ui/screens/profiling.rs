@@ -76,6 +76,8 @@ pub struct ProfilingScreen {
     pitch_check: Option<usize>,
     /// The reference notes' offsets from their targets: (MIDI, cents).
     check_offsets: Vec<(u8, f32)>,
+    /// How many strings each note has, for the note line.
+    stringing: crate::tuning::Stringing,
 }
 
 /// Pitch-check notes, in the order asked: A4 (read over the whole range,
@@ -116,7 +118,13 @@ impl ProfilingScreen {
             sounding: false,
             pitch_check: None,
             check_offsets: Vec::new(),
+            stringing: crate::tuning::Stringing::default(),
         }
+    }
+
+    /// This piano's stringing, for the "Strings: N" of the note line.
+    pub fn set_stringing(&mut self, stringing: crate::tuning::Stringing) {
+        self.stringing = stringing;
     }
 
     /// Start with the pitch check (A4, A2, A5) before the 88 keys.
@@ -701,7 +709,14 @@ impl Widget for &ProfilingScreen {
 
         // Note info panel
         let target = self.show_target.then_some(self.target_freq);
-        render_note_info(note, target, &self.profile, info_area, buf);
+        render_note_info(
+            note,
+            self.stringing.strings(note.midi),
+            target,
+            &self.profile,
+            info_area,
+            buf,
+        );
 
         // Cents meter, or the bare reading without a target
         if !self.show_target {
@@ -872,6 +887,7 @@ impl ProfilingScreen {
 /// Render note info panel. `target_freq`: `None` when the target is hidden.
 fn render_note_info(
     note: &Note,
+    strings: u8,
     target_freq: Option<f32>,
     profile: &PianoProfile,
     area: Rect,
@@ -887,9 +903,9 @@ fn render_note_info(
             "{}  Target: {:.1} Hz  Strings: {}",
             note.display_name(),
             target,
-            note.strings
+            strings
         ),
-        None => format!("{}  Strings: {}", note.display_name(), note.strings),
+        None => format!("{}  Strings: {}", note.display_name(), strings),
     };
 
     let info = Paragraph::new(info_line)

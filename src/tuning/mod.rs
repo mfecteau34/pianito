@@ -12,7 +12,7 @@ pub mod temperament;
 pub mod tuning_file;
 
 pub use flow::{CurrentNote, TuningFlow};
-pub use notes::{Note, NOTES, NOTE_COUNT};
+pub use notes::{Note, Stringing, NOTES, NOTE_COUNT};
 pub use order::TuningOrder;
 pub use profile::{PianoProfile, ProfiledNote};
 pub use session::{CompletedNote, Session, TuningMode};

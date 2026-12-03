@@ -15,6 +15,8 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
+use crate::tuning::notes::Stringing;
+use crate::tuning::pitch_advice::note_name;
 use crate::tuning::profile::validate_profile_name;
 use crate::tuning::stretch::StretchMode;
 use crate::tuning::tuning_file::{
@@ -63,7 +65,7 @@ impl ProfileChoice {
     }
 }
 
-const FIELDS: usize = 12;
+const FIELDS: usize = 14;
 const A4: usize = 0;
 const TOLERANCE: usize = 1;
 const MAX_DEVIATION: usize = 2;
@@ -75,7 +77,9 @@ const CURVE_ON: usize = 7;
 const RAISE_CAP: usize = 8;
 const RAISE_WAIT: usize = 9;
 const TOUCH_UP: usize = 10;
-const PROFILE: usize = 11;
+const TWO_STRINGS: usize = 11;
+const THREE_STRINGS: usize = 12;
+const PROFILE: usize = 13;
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -99,6 +103,7 @@ pub struct SettingsForm {
     raise_cap: TextField,
     raise_wait: TextField,
     touch_up: TextField,
+    stringing: Stringing,
     /// The selected profile's name being typed (`R` on the profile field).
     renaming: Option<TextField>,
     /// Asking to confirm deleting the selected profile (`D`).
@@ -194,6 +199,7 @@ impl SettingsForm {
             raise_cap: TextField::new(&number(settings.raise_cap), false),
             raise_wait: TextField::new(&settings.raise_wait_days.to_string(), false),
             touch_up: TextField::new(&number(settings.touch_up), false),
+            stringing: settings.stringing,
             renaming: None,
             confirm_delete: false,
             deletions: Vec::new(),
@@ -232,8 +238,20 @@ impl SettingsForm {
             MODE => self.quick_mode = !self.quick_mode,
             CURVE_ON => self.curve_on = !self.curve_on,
             PROFILE => self.profile = step(self.profile, self.profiles.len()),
+            TWO_STRINGS | THREE_STRINGS => self.move_stringing(if forward { 1 } else { -1 }),
             _ => {}
         }
+    }
+
+    /// Move the focused "N strings from" note by `by` semitones, within the
+    /// keyboard (the save checks their order).
+    fn move_stringing(&mut self, by: i32) {
+        let note = match self.focus {
+            TWO_STRINGS => &mut self.stringing.two_from,
+            THREE_STRINGS => &mut self.stringing.three_from,
+            _ => return,
+        };
+        *note = (*note as i32 + by).clamp(21, 108) as u8;
     }
 
     fn text_field(&mut self) -> Option<&mut TextField> {
@@ -359,6 +377,8 @@ impl SettingsForm {
                     match key.code {
                         KeyCode::Left => self.cycle(false),
                         KeyCode::Right | KeyCode::Char(' ') => self.cycle(true),
+                        KeyCode::PageUp => self.move_stringing(12),
+                        KeyCode::PageDown => self.move_stringing(-12),
                         KeyCode::Char('d') | KeyCode::Char('D') if self.focus == PROFILE => {
                             let choice = &self.profiles[self.profile];
                             if choice.name.is_some() {
@@ -429,6 +449,13 @@ impl SettingsForm {
                 )
             })?;
         let touch_up = Self::parse(&self.touch_up, "Touch-up threshold", TOUCH_UP_RANGE)?;
+        if !self.stringing.is_valid() {
+            return Err(format!(
+                "3 strings can't start below 2 strings ({} is below {})",
+                note_name(self.stringing.three_from),
+                note_name(self.stringing.two_from)
+            ));
+        }
         let path = self.curve.text().trim();
         let target_curve = if path.is_empty() {
             None
@@ -458,6 +485,7 @@ impl SettingsForm {
             raise_cap,
             raise_wait_days,
             touch_up,
+            stringing: self.stringing,
             stretch: STRETCH_MODES[self.stretch],
             beep: self.beep,
             quick_mode: self.quick_mode,
@@ -482,6 +510,8 @@ impl SettingsForm {
             MODE => "Mode preselected in the menu.",
             RAISE_CAP => "Pitch raise: the most a note goes up in one session, in cents (1-50; 5 is gentle on old strings).",
             RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
+            TWO_STRINGS => "First note with 2 strings, counting from the bass (look inside the piano). Tuning guides each string. Left/Right: one key, PgUp/PgDn: an octave.",
+            THREE_STRINGS => "First note with 3 strings (often where the bass's wound strings end). Left/Right: one key, PgUp/PgDn: an octave.",
             TOUCH_UP => "Worst Notes First skips the notes already this close to their target, in cents, and ends when none is left (0-50; 0 = every note).",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
             CURVE_ON => "on: the curve gives the targets, whatever the stretch. off: kept in the file, the stretch decides.",
@@ -518,9 +548,9 @@ impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
         // Room for the "in use" lines when the terminal has it.
-        let wanted = 22 + (self.info.len() as u16).min(3);
+        let wanted = 24 + (self.info.len() as u16).min(3);
         let height = wanted
-            .min(area.height.saturating_sub(2).max(22))
+            .min(area.height.saturating_sub(2).max(24))
             .min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
@@ -585,6 +615,16 @@ impl Widget for &SettingsForm {
                 String::new(),
             ),
             ("Touch-up (c)", Some(&self.touch_up), String::new()),
+            (
+                "2 strings from",
+                None,
+                choice(&note_name(self.stringing.two_from)),
+            ),
+            (
+                "3 strings from",
+                None,
+                choice(&note_name(self.stringing.three_from)),
+            ),
             (
                 "Profile",
                 self.renaming.as_ref(),
@@ -740,6 +780,7 @@ mod tests {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             stretch: StretchMode::Register,
             beep: false,
             quick_mode: false,
@@ -870,6 +911,44 @@ mod tests {
         clear_and_type(&mut form, "60");
         assert_eq!(form.handle_key(save()), None);
         assert!(form.error.as_deref().unwrap().contains("between 0 and 50"));
+    }
+
+    #[test]
+    fn test_where_two_and_three_strings_start() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for _ in 0..TWO_STRINGS {
+            form.handle_key(key(KeyCode::Down));
+        }
+        // B1 -> C2: one key right.
+        form.handle_key(key(KeyCode::Right));
+        form.handle_key(key(KeyCode::Down));
+        // A3 -> G3: two keys left.
+        form.handle_key(key(KeyCode::Left));
+        form.handle_key(key(KeyCode::Left));
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        (&form).render(area, &mut buf);
+        let text: String = (0..24)
+            .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+            .collect();
+        assert!(text.contains("2 strings from"), "{text}");
+        assert!(text.contains("◀ C2 ▶"), "{text}");
+        assert!(text.contains("◀ G3 ▶"), "{text}");
+        assert!(text.contains("First note with 3 strings"), "{text}");
+        let saved = form.handle_key(save()).unwrap().unwrap();
+        assert_eq!(saved.stringing, Stringing::parse("C2,G3").unwrap());
+
+        // PgDn: an octave down, below where 2 strings start: refused.
+        form.handle_key(key(KeyCode::PageDown));
+        form.handle_key(key(KeyCode::PageDown));
+        assert_eq!(form.stringing.three_from, 31, "G1");
+        assert_eq!(form.handle_key(save()), None);
+        assert!(form.error.as_deref().unwrap().contains("can't start below"));
+        // Clamped at the ends of the keyboard.
+        for _ in 0..8 {
+            form.handle_key(key(KeyCode::PageUp));
+        }
+        assert_eq!(form.stringing.three_from, 108, "C8");
     }
 
     #[test]

@@ -85,6 +85,12 @@ pub struct Args {
     #[arg(long = "touch-up", value_name = "CENTS", value_parser = parse_touch_up)]
     pub touch_up: Option<f32>,
 
+    /// Where 2 and 3 strings a note start, from the bass: the first
+    /// 2-string note and the first 3-string note, e.g. `C2,G3` (default
+    /// `B1,A3`). Look inside the piano. Saved in the tuning file.
+    #[arg(long = "strings", value_name = "NOTE,NOTE", value_parser = crate::tuning::Stringing::parse)]
+    pub stringing: Option<crate::tuning::Stringing>,
+
     /// Tune to a target curve read from FILE instead of the stretch mode:
     /// one `note, cents` line per key (cents from equal temperament; keys
     /// left out are interpolated). See the README for the format.
@@ -119,6 +125,7 @@ impl Args {
             raise_cap: self.raise_cap,
             raise_wait_days: self.raise_wait_days,
             touch_up: self.touch_up,
+            stringing: self.stringing,
             stretch: self.stretch,
             beep: match (self.beep, self.no_beep) {
                 (true, _) => Some(true),
@@ -357,6 +364,7 @@ impl Config {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             stretch: self.stretch,
             beep: self.beep,
             quick_mode: self.default_mode == "quick",
@@ -384,6 +392,7 @@ impl Config {
             touch_up: args
                 .touch_up
                 .unwrap_or(crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS),
+            stringing: args.stringing.unwrap_or_default(),
             target_curve_path: args.target_curve.clone(),
             target_curve: None,
             profile_path: args.profile.clone(),
@@ -417,6 +426,8 @@ pub struct EffectiveConfig {
     /// Worst Notes First skips the notes within this many cents of their
     /// target (0: every note).
     pub touch_up: f32,
+    /// How many strings each note has.
+    pub stringing: crate::tuning::Stringing,
     /// `--target-curve` file, if given (CLI only). `main` loads it into
     /// [`Self::target_curve`] before the TUI starts, so a bad file is
     /// reported on the terminal instead of inside the interface.
@@ -469,6 +480,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -501,6 +513,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -528,6 +541,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -555,6 +569,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -585,6 +600,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -612,6 +628,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -642,6 +659,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -763,6 +781,7 @@ mod tests {
             raise_cap: None,
             raise_wait_days: None,
             touch_up: None,
+            stringing: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -904,6 +923,22 @@ mod raise_tests {
         let effective = Config::default().merge_with_args(&args);
         assert_eq!(effective.raise_cap, 5.0);
         assert_eq!(effective.raise_wait_days, 21);
+    }
+
+    #[test]
+    fn strings_option_is_parsed_and_checked() {
+        let args = Args::try_parse_from(["pianito", "--strings", "C2,G3"]).unwrap();
+        assert_eq!(
+            args.stringing,
+            Some(crate::tuning::Stringing::parse("C2,G3").unwrap())
+        );
+        assert_eq!(args.setting_overrides().names(), vec!["--strings"]);
+        for bad in ["C2", "G3,C2", "X1,G3"] {
+            assert!(
+                Args::try_parse_from(["pianito", "--strings", bad]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

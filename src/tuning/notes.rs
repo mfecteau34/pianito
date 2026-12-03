@@ -55,6 +55,121 @@ impl Note {
     }
 }
 
+/// How many strings each note has, from the bass up: one string below
+/// `two_from`, two from `two_from`, three from `three_from` (MIDI numbers).
+/// It varies from piano to piano; the default is a common upright layout
+/// (B1 and A3). Saved in the tuning file (`--strings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Stringing {
+    /// First note with 2 strings.
+    pub two_from: u8,
+    /// First note with 3 strings.
+    pub three_from: u8,
+}
+
+impl Default for Stringing {
+    fn default() -> Self {
+        Self {
+            two_from: 35,   // B1
+            three_from: 57, // A3
+        }
+    }
+}
+
+impl Stringing {
+    /// Strings of the note `midi` (1, 2 or 3).
+    pub fn strings(&self, midi: u8) -> u8 {
+        if midi >= self.three_from {
+            3
+        } else if midi >= self.two_from {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Whether both notes are on the keyboard, 2 strings starting at or
+    /// below 3 strings.
+    pub fn is_valid(&self) -> bool {
+        (21..=108).contains(&self.two_from)
+            && (21..=108).contains(&self.three_from)
+            && self.two_from <= self.three_from
+    }
+
+    /// For display: "1 string up to B1, 2 from C2, 3 from G3".
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if self.two_from > 21 {
+            parts.push(format!("1 string up to {}", name_of(self.two_from - 1)));
+        }
+        if self.three_from > self.two_from {
+            parts.push(format!("2 from {}", name_of(self.two_from)));
+        }
+        parts.push(format!("3 from {}", name_of(self.three_from)));
+        parts.join(", ")
+    }
+
+    /// Parse `--strings`: the first 2-string note and the first 3-string
+    /// note, e.g. "C2,G3" (sharps or flats: "F#3", "Gb3").
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+        let [two, three] = parts.as_slice() else {
+            return Err(format!(
+                "'{}': give the first 2-string note and the first 3-string note, e.g. C2,G3",
+                s
+            ));
+        };
+        let stringing = Self {
+            two_from: parse_note(two)?,
+            three_from: parse_note(three)?,
+        };
+        if !stringing.is_valid() {
+            return Err(format!(
+                "'{}': the first 2-string note must not be above the first 3-string note",
+                s
+            ));
+        }
+        Ok(stringing)
+    }
+}
+
+/// "A0" ... "C8" for a MIDI number on the keyboard.
+fn name_of(midi: u8) -> String {
+    Note::from_midi(midi)
+        .map(Note::display_name)
+        .unwrap_or_else(|| format!("MIDI {}", midi))
+}
+
+/// A note name, A0 to C8: "C2", "f#3", "Gb3".
+fn parse_note(text: &str) -> Result<u8, String> {
+    let bad = || format!("'{}' is not a note from A0 to C8 (e.g. C2, F#3)", text);
+    let mut chars = text.chars();
+    let letter = chars.next().ok_or_else(bad)?.to_ascii_uppercase();
+    let rest: String = chars.collect();
+    let (accidental, octave) = match rest.chars().next() {
+        Some('#') => (1i32, &rest[1..]),
+        Some('b') => (-1, &rest[1..]),
+        _ => (0, rest.as_str()),
+    };
+    let octave: i32 = octave.parse().map_err(|_| bad())?;
+    let semitone = match letter {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return Err(bad()),
+    };
+    let midi = 12 * (octave + 1) + semitone + accidental;
+    if (21..=108).contains(&midi) {
+        Ok(midi as u8)
+    } else {
+        Err(bad())
+    }
+}
+
 /// Note names in chromatic order.
 const NOTE_NAMES: [&str; 12] = [
     "A", "A#", "B", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#",
@@ -117,6 +232,42 @@ pub const NOTE_COUNT: usize = 88;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_stringing_default_matches_the_note_table() {
+        let stringing = Stringing::default();
+        for note in NOTES.iter() {
+            assert_eq!(stringing.strings(note.midi), note.strings, "{:?}", note);
+        }
+    }
+
+    #[test]
+    fn test_stringing_of_a_willis_upright() {
+        let willis = Stringing::parse("C2,G3").unwrap();
+        assert_eq!(willis.two_from, 36);
+        assert_eq!(willis.three_from, 55);
+        assert_eq!(willis.strings(35), 1, "B1");
+        assert_eq!(willis.strings(36), 2, "C2");
+        assert_eq!(willis.strings(54), 2, "F#3");
+        assert_eq!(willis.strings(55), 3, "G3");
+        assert_eq!(willis.strings(56), 3, "G#3");
+        assert_eq!(willis.describe(), "1 string up to B1, 2 from C2, 3 from G3");
+    }
+
+    #[test]
+    fn test_stringing_parse_accepts_sharps_flats_and_rejects_nonsense() {
+        assert_eq!(Stringing::parse("b1, a3").unwrap(), Stringing::default());
+        assert_eq!(
+            Stringing::parse("C#2,Gb3").unwrap(),
+            Stringing {
+                two_from: 37,
+                three_from: 54
+            }
+        );
+        for bad in ["C2", "C2,G3,A4", "H2,G3", "C9,C9", "G3,C2", "C2,"] {
+            assert!(Stringing::parse(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn test_note_count() {

@@ -18,6 +18,7 @@ use crate::tuning::temperament::Temperament;
 use crate::tuning::tuning_file::{
     ProfileRef, SettingOverrides, TuningFile, TuningFileStore, TuningSettings,
 };
+use crate::tuning::Stringing;
 
 use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
@@ -110,6 +111,7 @@ pub struct App {
     /// Worst Notes First skips the notes within this many cents of their
     /// target (0: every note).
     touch_up: f32,
+    stringing: Stringing,
     /// Since when confident readings have been landing beyond
     /// `max_deviation` without one inside it (`None` while readings count).
     out_of_range_since: Option<Instant>,
@@ -235,6 +237,7 @@ impl App {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
             beep_enabled: false,
@@ -317,6 +320,7 @@ impl App {
         app.raise_cap = config.raise_cap;
         app.raise_wait_days = config.raise_wait_days;
         app.touch_up = config.touch_up;
+        app.stringing = config.stringing;
         app.beep_enabled = config.beep;
         app.default_mode = if config.quick_mode {
             SelectedMode::QuickTune
@@ -410,12 +414,10 @@ impl App {
             return false;
         }
 
-        app.flow = Some(TuningFlow::resume(
-            session,
-            tuning_order,
-            app.temperament,
-            app.stretch.clone(),
-        ));
+        app.flow = Some(
+            TuningFlow::resume(session, tuning_order, app.temperament, app.stretch.clone())
+                .with_stringing(app.stringing),
+        );
         app.state = AppState::Tuning;
         app.setup_current_note();
         true
@@ -744,6 +746,7 @@ impl App {
             raise_cap: settings.raise_cap,
             raise_wait_days: settings.raise_wait_days,
             touch_up: settings.touch_up,
+            stringing: settings.stringing,
             target_curve_path: active_curve.map(|c| std::path::PathBuf::from(&c.source)),
             target_curve,
             profile_path: settings
@@ -841,6 +844,7 @@ impl App {
         self.temperament = Temperament::with_a4(a4);
         let mut profiling = ProfilingScreen::resume(profile);
         profiling.set_tolerance(self.tolerance);
+        profiling.set_stringing(self.stringing);
         profiling.set_show_target(!self.targets_wait_for_profile());
         let measured = profiling.profile().progress().0;
         let next = profiling.current_note().display_name();
@@ -1681,7 +1685,7 @@ impl App {
             current.note_index,
             current.total_notes,
             target,
-            note.strings,
+            self.stringing.strings(midi),
             midi,
         );
         tuning.set_completed_notes(current.completed_chromatic_indices);
@@ -1884,6 +1888,7 @@ impl App {
         self.temperament = Temperament::with_a4(self.configured_a4);
         let mut profiling = ProfilingScreen::new();
         profiling.set_tolerance(self.tolerance);
+        profiling.set_stringing(self.stringing);
         profiling.set_a4_reference(self.configured_a4);
         // The targets a stretch fitted from this very profile will give
         // don't exist yet: show the readings only, not the Railsback
@@ -2557,7 +2562,8 @@ impl App {
             return;
         }
         self.status.clear(StatusId::StretchUnavailable);
-        let mut flow = TuningFlow::new(mode, tuning_order, self.temperament, self.stretch.clone());
+        let mut flow = TuningFlow::new(mode, tuning_order, self.temperament, self.stretch.clone())
+            .with_stringing(self.stringing);
         // Profile mode: link the session to the profile that ordered it, so
         // resuming can't reattach a different piano's profile (see
         // `find_matching_profile`). `self.profile` is set by
@@ -3254,6 +3260,7 @@ impl App {
                     "0: Worst Notes First tunes every note".to_string()
                 },
             ),
+            ("Strings", "--strings", self.stringing.describe()),
             ("Stretch", "--stretch", stretch),
             ("Target curve", "--target-curve", target_curve),
             ("Profile", "--profile", profile),
@@ -3312,6 +3319,7 @@ mod tests {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             target_curve_path: None,
             target_curve: None,
             profile_path: None,
@@ -3449,7 +3457,9 @@ mod tests {
         app.mode_select.select(SelectedMode::ConcertPitch);
         app.start_session();
         assert_eq!(app.state(), AppState::Tuning);
-        app.handle_key(KeyCode::Char(' ')); // past the bichord mute step
+        // The first note is a bichord: past its mute step and its left
+        // string, to the last step, where Space records the note.
+        while app.tuning.as_mut().unwrap().next_step() {}
         app
     }
 
@@ -3754,6 +3764,42 @@ mod tests {
     }
 
     #[test]
+    fn test_tuning_steps_follow_the_pianos_stringing() {
+        let mut app = App::new();
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        let steps_of = |app: &mut App, name: &str| {
+            let midi = (21..=108u8)
+                .find(|m| crate::tuning::pitch_advice::note_name(*m) == name)
+                .unwrap();
+            while app.flow.as_ref().unwrap().current_note().unwrap().midi != midi {
+                app.skip_note();
+            }
+            let tuning = app.tuning.as_ref().unwrap();
+            tuning.tuning_step().map(|s| s.total_steps()).unwrap_or(1)
+        };
+        assert_eq!(steps_of(&mut app, "G3"), 4, "G3: 3 strings on this piano");
+        let mut app = App::new();
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        assert_eq!(steps_of(&mut app, "B1"), 1, "B1: 1 string");
+
+        // Fix note too.
+        type_fix(&mut app, "G#3");
+        app.handle_key(KeyCode::Enter);
+        let step = app.tuning.as_ref().unwrap().tuning_step().unwrap();
+        assert_eq!(step.total_steps(), 4);
+
+        // And the settings overlay says it.
+        let rows = app.settings_rows();
+        let (_, source, value) = rows.iter().find(|r| r.0 == "Strings").unwrap();
+        assert_eq!(*source, "--strings");
+        assert_eq!(value, "1 string up to B1, 2 from C2, 3 from G3");
+    }
+
+    #[test]
     fn test_worst_notes_first_finishes_after_its_last_note() {
         // A shorter list than the keyboard (notes already in tune left
         // out): Space on the last note's last string ends the session, it
@@ -3989,6 +4035,7 @@ mod tests {
             raise_cap: 5.0,
             raise_wait_days: 21,
             touch_up: 3.0,
+            stringing: Default::default(),
             stretch: StretchMode::Register,
             beep: false,
             quick_mode: false,
@@ -5306,6 +5353,7 @@ mod tests {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             target_curve_path: None,
             target_curve: None,
             ..test_config(440.0)
@@ -5374,6 +5422,7 @@ mod tuning_file_tests {
             raise_cap: crate::tuning::tuning_file::DEFAULT_RAISE_CAP_CENTS,
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
+            stringing: Default::default(),
             stretch: StretchMode::Railsback,
             beep: false,
             quick_mode: false,

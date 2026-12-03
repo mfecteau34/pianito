@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use super::notes::{Note, NOTE_COUNT};
+use super::notes::{Note, Stringing, NOTE_COUNT};
 use super::order::TuningOrder;
 use super::session::{Session, TuningMode};
 use super::stretch::StretchCurve;
@@ -43,6 +43,8 @@ pub struct TuningFlow {
     temperament: Temperament,
     stretch: Option<StretchCurve>,
     current_note_idx: usize,
+    /// How many strings each note has on this piano.
+    stringing: Stringing,
     /// The current strike already reached the in-tune zone. Re-armed only
     /// on silence or a note/step change (see [`Self::rearm_beep_latch`]) so
     /// a beep can't retrigger off its own sound picked up by the
@@ -65,6 +67,7 @@ impl TuningFlow {
             temperament,
             stretch,
             current_note_idx: 0,
+            stringing: Stringing::default(),
             in_tune_latched: false,
         }
     }
@@ -92,8 +95,15 @@ impl TuningFlow {
             temperament,
             stretch,
             current_note_idx,
+            stringing: Stringing::default(),
             in_tune_latched: false,
         }
+    }
+
+    /// With this piano's `stringing` (how many strings each note has).
+    pub fn with_stringing(mut self, stringing: Stringing) -> Self {
+        self.stringing = stringing;
+        self
     }
 
     /// The underlying session.
@@ -150,7 +160,7 @@ impl TuningFlow {
             note_index: self.current_note_idx,
             total_notes: self.tuning_order.len(),
             target_freq,
-            string_count: note.strings,
+            string_count: self.stringing.strings(note.midi),
             midi: note.midi,
             completed_chromatic_indices,
         })
@@ -313,6 +323,25 @@ mod tests {
         deviations[50] = Some(8.0);
         deviations[64] = Some(-6.0); // C#6
         TuningOrder::from_deviations_beyond(&deviations, 3.0)
+    }
+
+    #[test]
+    fn test_string_count_follows_the_pianos_stringing() {
+        // The string count the flow gives for `midi` with `stringing`.
+        let strings_at = |stringing: Stringing, midi: u8| {
+            let mut flow = flow().with_stringing(stringing);
+            while flow.current_note().unwrap().midi != midi {
+                flow.skip_current_note();
+            }
+            flow.current_note().unwrap().string_count
+        };
+        let default = Stringing::default();
+        assert_eq!(strings_at(default, 35), 2, "B1 by default");
+        assert_eq!(strings_at(default, 55), 2, "G3 by default");
+        let willis = Stringing::parse("C2,G3").unwrap();
+        assert_eq!(strings_at(willis, 35), 1, "B1");
+        assert_eq!(strings_at(willis, 36), 2, "C2");
+        assert_eq!(strings_at(willis, 55), 3, "G3");
     }
 
     #[test]

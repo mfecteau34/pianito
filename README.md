@@ -184,6 +184,12 @@ Flags:
   Worst Notes First leaves out the notes already within that many cents of
   their target (the temperament octave's too) and ends when none is left.
   `0` tunes every note.
+- `--strings <NOTE,NOTE>` (default `B1,A3`) says where 2 and 3 strings a
+  note start on your piano, from the bass: the first 2-string note and the
+  first 3-string note (look inside it; e.g. `--strings C2,G3`). Tuning
+  guides each string from it (Fix note and the profiling note line too).
+  Saved in the tuning file; also in its settings form ("2 strings from",
+  "3 strings from": `Left`/`Right` one key, `PgUp`/`PgDn` an octave).
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
   `--stretch` (in Concert Pitch and Worst Notes First sessions).
   Use it to follow another tuner's computed targets or a technician's record.
@@ -340,9 +346,10 @@ stretch = "railsback"
    - Temperament octave (F3-F4): 13 notes
    - Octaves upward (F#4-C8): 43 notes
    - Octaves downward (E3-A0): 32 notes
-4. **Multi-string Coaching**: Coaches each note based on its string count:
+4. **Multi-string Coaching**: Coaches each note based on its string count
+   (by default; see `--strings` for your piano's):
    - A0-A#1 (1 string): tune directly
-   - B1-G#3 (bichord, 2 strings): 2 steps. Mute the right string, tune the left, then unmute and match the right
+   - B1-G#3 (bichord, 2 strings): 3 steps. Mute the right string, tune the left, then unmute and match the right
    - A3-C8 (trichord, 3 strings): 4 steps. Mute the outer strings, tune the center, then left and right unisons
 
 ### Profile Piano and Worst Notes First
