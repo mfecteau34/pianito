@@ -592,7 +592,7 @@ impl App {
                 } else {
                     self.status.upsert(
                         StatusId::ResumeWarning,
-                        format!("Options of \"{}\" saved", file.name),
+                        format!("Options saved for \"{}\"", file.name),
                         Severity::Info,
                         Some(Duration::from_secs(5)),
                         Instant::now(),
@@ -1852,7 +1852,7 @@ impl App {
                     self.status.upsert(
                         StatusId::ResumeWarning,
                         format!(
-                            "Every note is within {} c of its target: nothing to touch up (threshold in the options, O)",
+                            "Every note is within {} c of its target: nothing to touch up (set the threshold in Options, O)",
                             trim_cents(self.touch_up)
                         ),
                         Severity::Info,

@@ -69,7 +69,7 @@ const FILES: &[(&str, &str)] = &[
 const MODE_SELECT: &[(&str, &str)] = &[
     ("↑/↓", "Navigate modes"),
     ("Enter", "Start or resume"),
-    ("O", "Options of the file"),
+    ("O", "File options"),
     ("Esc", "Back to tuning files"),
     ("Q", "Quit"),
 ];
