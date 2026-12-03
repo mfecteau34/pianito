@@ -562,7 +562,7 @@ impl Widget for &SettingsForm {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(format!(" Settings: {} ", self.file_name))
+            .title(format!(" Options: {} ", self.file_name))
             .title_style(Theme::title());
         let inner = block.inner(popup);
         block.render(popup, buf);
@@ -1163,7 +1163,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         for s in [
-            "Settings: Étude salon",
+            "Options: Étude salon",
             "A4 reference",
             "440",
             "◀ register ▶",

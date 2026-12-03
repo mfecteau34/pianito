@@ -18,7 +18,7 @@ pub const SETTINGS_KEY: char = 'o';
 
 /// Always-visible hint for the overlay keys, drawn on the top border of
 /// every screen.
-pub const KEY_HINT: &str = " [O] Settings  [?] Help ";
+pub const KEY_HINT: &str = " [O] Options  [?] Help ";
 
 /// Overlay open/closed state. `o` opens it from anywhere; while open, only
 /// `o` or `Esc` closes it, and every key is consumed so nothing reaches the
@@ -181,7 +181,7 @@ impl Widget for SettingsView<'_> {
 
         let indent = " ".repeat(LABEL_WIDTH + SOURCE_WIDTH);
         let mut lines: Vec<Line> = vec![Line::from(vec![
-            Span::styled(format!("{:<LABEL_WIDTH$}", "Setting"), Theme::muted()),
+            Span::styled(format!("{:<LABEL_WIDTH$}", "Option"), Theme::muted()),
             Span::styled(
                 format!("{:<SOURCE_WIDTH$}", "Flag / source"),
                 Theme::muted(),
@@ -261,7 +261,7 @@ impl Widget for SettingsView<'_> {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(" Settings ")
+            .title(" Options ")
             .title_style(Theme::title())
             .padding(Padding::horizontal(1));
         let inner = block.inner(popup);
@@ -516,7 +516,7 @@ mod tests {
             ("Stretch", "--stretch", "register".to_string()),
         ];
         let rendered = render_to_string(&rows, 80, 24);
-        assert!(rendered.contains("Settings"));
+        assert!(rendered.contains("Options"));
         assert!(rendered.contains("A4 reference"));
         assert!(rendered.contains("440.0 Hz"));
         assert!(rendered.contains("register"));

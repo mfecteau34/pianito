@@ -188,7 +188,7 @@ Flags:
   note start on your piano, from the bass: the first 2-string note and the
   first 3-string note (look inside it; e.g. `--strings C2,G3`). Tuning
   guides each string from it (Fix note and the profiling note line too).
-  Saved in the tuning file; also in its settings form ("2 strings from",
+  Saved in the tuning file; also in its Options form ("2 strings from",
   "3 strings from": `Left`/`Right` one key, `PgUp`/`PgDn` an octave).
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
   `--stretch` (in Concert Pitch and Worst Notes First sessions).
@@ -211,7 +211,7 @@ Flags:
   A4 off `--a4`. A file that can't be read stops pianito before it starts.
 
   Where the targets come from is always shown on the top border of every
-  screen, next to `[O] Settings [?] Help`: `Targets: register`, or, in the
+  screen, next to `[O] Options [?] Help`: `Targets: register`, or, in the
   warning colour, `Targets: curve retouche-5c.csv (overrides register)`
   (shortened on a narrow terminal). The tuning screen's title starts with
   the session's kind: `Worst Notes First · Tuning: D#6` (also `Quick Tune`,
@@ -227,7 +227,7 @@ a **copy** of the `--target-curve` file (so moving or editing the original
 changes nothing) and a link to the piano's profile.
 
 - `↑/↓` select, `Enter` open, `N` new, `E` edit the name and description,
-  `O` edit the settings (`S` works too), `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
+  `O` edit the options (`S` works too), `D` delete (asks `Y` to confirm), `Q` quit. In the form, `Tab` switches
   between the name and the description, `Enter` starts a new line in the
   description, `Ctrl+S` (or `F2`) saves, `Esc` cancels.
 - Opening a file restores its settings and profile, then shows the usual
@@ -256,7 +256,7 @@ changes nothing) and a link to the piano's profile.
   `profiles/<tuning file id>/` (shown in the `O` window as "Profiles
   folder"); a profile's name is its file name. At the end of a profiling
   the name can be changed (default: the date and time, at most 28
-  characters); in the settings screen, `R` on the Profile field renames
+  characters); in the Options screen, `R` on the Profile field renames
   the profile (applied on save), and `D` deletes it
   (after `Y` to confirm; its file is removed on save, and the link with it). The Profile field only offers the file's
   own profiles (and the linked one if it lives elsewhere): to use another
@@ -282,7 +282,7 @@ Tuning files are JSON files in the pianito data directory
 | `N` / `E` / `O` / `D` | Tuning-file list: new / edit name and description / settings / delete (confirm with `Y`); `O` also in the menu (`S` works too) |
 | `Ctrl+S` | Tuning-file form: save |
 | `?` | Toggle the help overlay |
-| `O` | Settings. On the tuning-file list and the menu: the settings form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the settings in use, read-only (change them from the menu); `O` or `Esc` closes it. The audio input line carries a level meter (bar filling left to right from -60 to 0 dB, yellow from -12 dB, red from -3 dB: about to clip) and the background noise (the quietest level of the last 5 s): tap a microphone to see whether it is the one pianito hears |
+| `O` | Options. On the tuning-file list and the menu: the Options form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the options in use, read-only (change them from the menu); `O` or `Esc` closes it. The audio input line carries a level meter (bar filling left to right from -60 to 0 dB, yellow from -12 dB, red from -3 dB: about to clip) and the background noise (the quietest level of the last 5 s): tap a microphone to see whether it is the one pianito hears |
 | `S` | Skip current note (on the Quick Tune calibration screen: skip calibration, use the configured A4 reference) |
 | `F` | During a tuning session: fix a note put out of tune by mistake (the wrong pin turned). Pick any note from the list (`Left`/`Right` one key, round the keyboard: left of A0 is C8; `PgUp`/`PgDn` an octave), `Enter`: all its strings are tuned again to this session's target, then you are back at the session's note. The session's order, position and completed notes don't change. `B`/`Space` stay within the fixed note; `Esc` comes back at once. In a pitch-raise session the target is at most the cap above the profile's reading (no start pitch is read again), unless "Raise limit" is set to ignore in the form |
 | `Esc` | Back: from a tuning session, calibration, profiling or the end screen to the menu (a tuning session is saved, and the menu's "Resume tuning" continues it where it was; during a fix, the first `Esc` ends the fix); from the menu to the tuning files |
@@ -401,7 +401,7 @@ The menu preselects Profile Piano while no profile is loaded (otherwise
 the default mode). `Esc` during a new profiling keeps the profile already
 loaded and linked; the notes measured so far are left in a new, partial
 profile file that is neither loaded nor linked, and marked "partial" in
-the settings screen's profile list.
+the Options screen's profile list.
 
 **Resume profiling**: while the open tuning file's most recently changed
 profile is such an unfinished one (with at least one note), the menu
@@ -441,7 +441,7 @@ profiled. Deviations are still recorded against the targets.
 
 Pitch raise: when the loaded profile has a note more than the pitch-raise
 cap below its final target (`--raise-cap`, or "Pitch-raise cap" in the
-settings screen; 5 cents by default), Worst Notes First and Concert Pitch
+Options screen; 5 cents by default), Worst Notes First and Concert Pitch
 first offer a pitch-raise session. In it, each note is read once before
 the pin is turned (its start pitch, read on the steady part of the note:
 the attack, sharp and unsteady, is skipped - 1 s below C3, 0.6 s up to B5,

@@ -489,7 +489,7 @@ impl App {
         let pending = self.overrides.names();
         if !pending.is_empty() {
             notices.push(format!(
-                "Options {} will go into a NEW file (N) only; existing files keep their own settings.",
+                "Options {} will go into a NEW file (N) only; existing files keep their own options.",
                 pending.join(" ")
             ));
         }
@@ -592,7 +592,7 @@ impl App {
                 } else {
                     self.status.upsert(
                         StatusId::ResumeWarning,
-                        format!("Settings of \"{}\" saved", file.name),
+                        format!("Options of \"{}\" saved", file.name),
                         Severity::Info,
                         Some(Duration::from_secs(5)),
                         Instant::now(),
@@ -1852,7 +1852,7 @@ impl App {
                     self.status.upsert(
                         StatusId::ResumeWarning,
                         format!(
-                            "Every note is within {} c of its target: nothing to touch up (threshold in the settings, S)",
+                            "Every note is within {} c of its target: nothing to touch up (threshold in the options, O)",
                             trim_cents(self.touch_up)
                         ),
                         Severity::Info,
@@ -4797,7 +4797,7 @@ mod tests {
             let top: String = (0..80)
                 .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_string())
                 .collect();
-            assert!(top.contains("[O] Settings"), "{:?}: {}", state, top);
+            assert!(top.contains("[O] Options"), "{:?}: {}", state, top);
         }
     }
 
@@ -4822,7 +4822,7 @@ mod tests {
         let mut app = concert_app();
         for (state, top) in top_rows(&mut app, 80) {
             assert!(top.contains(" Targets: railsback "), "{:?}: {}", state, top);
-            assert!(top.contains("[O] Settings"), "{:?}: {}", state, top);
+            assert!(top.contains("[O] Options"), "{:?}: {}", state, top);
         }
     }
 
@@ -4837,7 +4837,7 @@ mod tests {
         app.start_session();
         for (state, top) in top_rows(&mut app, 80) {
             assert!(top.contains("retouche-5c.csv"), "{:?}: {}", state, top);
-            assert!(top.contains("[O] Settings"), "{:?}: {}", state, top);
+            assert!(top.contains("[O] Options"), "{:?}: {}", state, top);
         }
         for (state, top) in top_rows(&mut app, 140) {
             assert!(
