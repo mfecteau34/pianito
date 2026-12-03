@@ -74,7 +74,11 @@ const MODE_SELECT: &[(&str, &str)] = &[
     ("Q", "Quit"),
 ];
 
-const CALIBRATION: &[(&str, &str)] = &[("S", "Skip (use configured A4)"), ("Q / Esc", "Quit")];
+const CALIBRATION: &[(&str, &str)] = &[
+    ("S", "Skip (use configured A4)"),
+    ("Esc", "Back to the menu"),
+    ("Q", "Quit"),
+];
 
 const PROFILING: &[(&str, &str)] = &[
     ("Space", "Confirm note"),
@@ -90,10 +94,11 @@ const TUNING: &[(&str, &str)] = &[
     ("P", "Toggle piano progress"),
     ("S", "Skip note"),
     ("F", "Fix a mistuned note"),
-    ("Q / Esc", "Quit (autosaves session)"),
+    ("Esc", "Menu (session saved)"),
+    ("Q", "Quit (session saved)"),
 ];
 
-const COMPLETE: &[(&str, &str)] = &[("Enter", "New session"), ("Q / Esc", "Quit")];
+const COMPLETE: &[(&str, &str)] = &[("Enter / Esc", "Back to the menu"), ("Q", "Quit")];
 
 /// Left/right column split so the whole reference fits a stock 80x24
 /// terminal without scrolling (a single column of every group runs to ~25

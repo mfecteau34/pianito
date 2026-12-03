@@ -279,7 +279,8 @@ Tuning files are JSON files in the pianito data directory
 | `O` | Settings. On the tuning-file list and the menu: the settings form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the settings in use, read-only (change them from the menu); `O` or `Esc` closes it. The audio input line carries a level meter (bar filling left to right from -60 to 0 dB, yellow from -12 dB, red from -3 dB: about to clip) and the background noise (the quietest level of the last 5 s): tap a microphone to see whether it is the one pianito hears |
 | `S` | Skip current note (on the Quick Tune calibration screen: skip calibration, use the configured A4 reference) |
 | `F` | During a tuning session: fix a note put out of tune by mistake (the wrong pin turned). Pick any note from the list (`Left`/`Right` one key, round the keyboard: left of A0 is C8; `PgUp`/`PgDn` an octave), `Enter`: all its strings are tuned again to this session's target, then you are back at the session's note. The session's order, position and completed notes don't change. `B`/`Space` stay within the fixed note; `Esc` comes back at once. In a pitch-raise session the target is at most the cap above the profile's reading (no start pitch is read again), unless "Raise limit" is set to ignore in the form |
-| `Q` / `Esc` | Quit (progress is saved after each confirmed note); in the menu, `Esc` goes back to the tuning files |
+| `Esc` | Back: from a tuning session, calibration, profiling or the end screen to the menu (a tuning session is saved, and the menu's "Resume tuning" continues it where it was; during a fix, the first `Esc` ends the fix); from the menu to the tuning files |
+| `Q` | Quit (progress is saved after each confirmed note, and again on quitting) |
 
 Reference tones are played with the `pianito reference` subcommand, not from
 the tuning screen.

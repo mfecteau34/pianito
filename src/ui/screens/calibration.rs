@@ -183,8 +183,9 @@ impl Widget for &CalibrationScreen {
 
         // Help text
         let help_text = format!(
-            "{} Skip calibration (use 440 Hz)  {} Quit",
+            "{} Skip calibration (use 440 Hz)  {} Menu  {} Quit",
             Shortcuts::SKIP,
+            Shortcuts::ESC,
             Shortcuts::QUIT
         );
         let help = Paragraph::new(help_text)

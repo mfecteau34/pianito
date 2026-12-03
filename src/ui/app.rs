@@ -1544,7 +1544,8 @@ impl App {
                 self.temperament = Temperament::with_a4(self.configured_a4);
                 self.start_tuning(TuningMode::Quick, TuningOrder::new());
             }
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
+            KeyCode::Esc => self.reset(),
+            KeyCode::Char('q') | KeyCode::Char('Q') => {
                 self.quit();
             }
             _ => {}
@@ -1584,7 +1585,34 @@ impl App {
                 // Skip current note
                 self.skip_note();
             }
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
+            KeyCode::Esc => {
+                // Back to the menu: the session is saved, and the menu
+                // offers "Resume tuning" to continue it where it was.
+                self.autosave_session();
+                let failed = self
+                    .status
+                    .text_for(StatusId::SaveError)
+                    .map(str::to_string);
+                self.reset();
+                match failed {
+                    // reset() clears it: a failed save must stay in view.
+                    Some(text) => self.status.upsert(
+                        StatusId::SaveError,
+                        text,
+                        Severity::Warning,
+                        None,
+                        Instant::now(),
+                    ),
+                    None => self.status.upsert(
+                        StatusId::ResumeWarning,
+                        "Session saved: Resume tuning continues it",
+                        Severity::Info,
+                        Some(Duration::from_secs(10)),
+                        Instant::now(),
+                    ),
+                }
+            }
+            KeyCode::Char('q') | KeyCode::Char('Q') => {
                 // Save session before quitting; a failure is kept in
                 // save_error so the caller can report it after restore
                 self.autosave_session();
@@ -1687,11 +1715,11 @@ impl App {
 
     fn handle_complete_key(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Enter => {
-                // Start new session
+            KeyCode::Enter | KeyCode::Esc => {
+                // Back to the menu
                 self.reset();
             }
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
+            KeyCode::Char('q') | KeyCode::Char('Q') => {
                 self.quit();
             }
             _ => {}
@@ -3539,6 +3567,53 @@ mod tests {
         );
         assert!(!app.tuning.as_ref().unwrap().is_fix());
         assert_eq!(app.flow.as_ref().unwrap().current_note_index(), index);
+    }
+
+    #[test]
+    fn test_esc_leaves_a_session_for_the_menu_and_q_quits() {
+        // Tuning: Esc back to the menu, the app keeps running.
+        let mut app = concert_app();
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(!app.should_quit());
+        assert!(app.flow.is_none());
+        // Q in a session quits.
+        let mut app = concert_app();
+        app.handle_key(KeyCode::Char('q'));
+        assert!(app.should_quit());
+
+        // During a fix, the first Esc ends the fix, the second leaves.
+        let mut app = concert_app();
+        type_fix(&mut app, "C8");
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::Tuning);
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect);
+
+        // Calibration (Quick Tune): Esc back to the menu.
+        let config = EffectiveConfig {
+            quick_mode: true,
+            ..test_config(440.0)
+        };
+        let mut app = App::with_config(&config);
+        app.mode_select.select(app.default_mode);
+        app.start_session();
+        assert_eq!(app.state(), AppState::Calibration);
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(!app.should_quit());
+
+        // The end screen: Esc back to the menu too.
+        let mut app = concert_app();
+        for _ in 0..87 {
+            app.skip_note();
+        }
+        confirm_note_fully(&mut app);
+        assert_eq!(app.state(), AppState::Complete);
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state(), AppState::ModeSelect);
+        assert!(!app.should_quit());
     }
 
     #[test]

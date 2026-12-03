@@ -813,15 +813,32 @@ impl Widget for &TuningScreen {
                     Shortcuts::ESC,
                     back
                 ),
-                None => format!(
-                    "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix note  {} Quit",
-                    Shortcuts::SPACE,
-                    Shortcuts::BACK,
-                    Shortcuts::PIANO,
-                    Shortcuts::SKIP,
-                    Shortcuts::FIX,
-                    Shortcuts::QUIT
-                ),
+                None => {
+                    let full = format!(
+                        "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix note  {} Menu  {} Quit",
+                        Shortcuts::SPACE,
+                        Shortcuts::BACK,
+                        Shortcuts::PIANO,
+                        Shortcuts::SKIP,
+                        Shortcuts::FIX,
+                        Shortcuts::ESC,
+                        Shortcuts::QUIT
+                    );
+                    // Narrow: Progress goes (it stays in the ? help).
+                    if full.chars().count() <= help_area.width as usize {
+                        full
+                    } else {
+                        format!(
+                            "{} Confirm  {} Back  {} Skip  {} Fix note  {} Menu  {} Quit",
+                            Shortcuts::SPACE,
+                            Shortcuts::BACK,
+                            Shortcuts::SKIP,
+                            Shortcuts::FIX,
+                            Shortcuts::ESC,
+                            Shortcuts::QUIT
+                        )
+                    }
+                }
             };
             let help = Paragraph::new(help_text)
                 .style(Theme::muted())
@@ -834,6 +851,22 @@ impl Widget for &TuningScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_help_line_offers_the_menu_and_fits_80_columns() {
+        for (width, progress) in [(100u16, true), (80, false)] {
+            let screen = TuningScreen::new("A4", 0, 88, 440.0, 1, 69);
+            let area = Rect::new(0, 0, width, 30);
+            let mut buf = Buffer::empty(area);
+            (&screen).render(area, &mut buf);
+            let text: String = (0..30)
+                .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                .collect();
+            assert!(text.contains("[Esc] Menu  [Q] Quit"), "{text}");
+            assert!(text.contains("[F] Fix note"), "{text}");
+            assert_eq!(text.contains("[P] Progress"), progress, "{text}");
+        }
+    }
 
     fn render_to_string(screen: &TuningScreen, width: u16, height: u16) -> String {
         let area = Rect::new(0, 0, width, height);

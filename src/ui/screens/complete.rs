@@ -229,7 +229,12 @@ impl Widget for &CompleteScreen {
         }
 
         // Help text
-        let help_text = format!("{} New session  {} Quit", Shortcuts::ENTER, Shortcuts::QUIT);
+        let help_text = format!(
+            "{} / {} Menu  {} Quit",
+            Shortcuts::ENTER,
+            Shortcuts::ESC,
+            Shortcuts::QUIT
+        );
         let help = Paragraph::new(help_text)
             .style(Theme::muted())
             .alignment(Alignment::Center);
