@@ -21,6 +21,12 @@
 //!   recent jitter. A wandering partial 1 then counts for little, and a
 //!   steady partial 2 or 4 carries the needle.
 //!
+//! In C3-B4 ([`STIFFNESS_RANGE_HZ`]) the offsets of partials 2..=4 come
+//! from the stiff-string model instead (a stiffness slope learned from the
+//! upper partials alone), so a partial 1 that is weak or settles slowly
+//! can't drag the reading off: the reading is then the model's partial 1,
+//! `f0 sqrt(1 + B)`, as `truth.py`'s fit defines it.
+//!
 //! In the treble ([`TREBLE_FLOOR_HZ`] and up) partial 1 is the only partial
 //! with real weight, so the reading is a plain rolling median over
 //! [`TREBLE_MEDIAN_SPAN`] instead.
@@ -81,6 +87,17 @@ const MAX_OFFSET_SAMPLES: usize = 400;
 /// analyzer stops finding it (~3 frames at [`MIN_HOP`]). During a 20 c/s
 /// pin turn that's ~1 c of lag on that partial alone.
 const MAX_PARTIAL_AGE: Duration = Duration::from_millis(60);
+
+/// Targets where partial 1 is placed by the stiff-string model from
+/// partials 2..=[`MAX_PARTIAL`] instead of by its own learned offsets (C3 to
+/// B4 at any usual A4). There a weak or slow-settling partial 1 can sit
+/// 5-15 c off the rest of the string during the strike, and the offsets
+/// learned from it then carry that error: on the field upright's D3 the
+/// learned-offset needle read +1 and +15 c for strings a D3-A3 fifth put at
+/// +7 and +8 c. Below C3 the upper partials are too close together for the
+/// slope, and above B4 partial 1 is strong and steady (replay of the 88-key
+/// sweep: worse in both).
+pub const STIFFNESS_RANGE_HZ: std::ops::Range<f32> = 130.0..520.0;
 
 /// Floor added to every partial's jitter, in cents, so a momentarily
 /// perfectly still partial can't take an infinite weight.
@@ -150,6 +167,9 @@ pub struct SteadyReading {
     treble: VecDeque<(Duration, f32)>,
     /// Time and output of the last analyzed frame (see [`MIN_HOP`]).
     last: Option<(Duration, f32)>,
+    /// Stiffness slopes, cents of `f_k / k` per unit of `k^2`, from pairs
+    /// of partials 2..=MAX_PARTIAL seen in the same frame.
+    slopes: VecDeque<f32>,
 }
 
 impl SteadyReading {
@@ -161,6 +181,7 @@ impl SteadyReading {
             tracks: (0..=MAX_PARTIAL).map(|_| PartialTrack::default()).collect(),
             treble: VecDeque::new(),
             last: None,
+            slopes: VecDeque::new(),
         }
     }
 
@@ -172,6 +193,7 @@ impl SteadyReading {
         }
         self.treble.clear();
         self.last = None;
+        self.slopes.clear();
     }
 
     /// Feed one guided reading: `reading_hz` from
@@ -212,6 +234,7 @@ impl SteadyReading {
 
         let partials = self.analyzer.analyze(samples, reading_hz);
         let strongest = partials.iter().map(|p| p.amplitude).fold(0.0f32, f32::max);
+        let mut upper: Vec<(usize, f32)> = vec![];
         for track in &mut self.tracks {
             track.expire(t);
         }
@@ -225,10 +248,45 @@ impl SteadyReading {
                 continue;
             }
             self.tracks[k].push(t, ck, ck - c1);
+            upper.push((k, ck));
         }
+        // Stiffness from the upper partials only: f_k / k rises as
+        // B k^2 (in cents, ~866 B (k^2 - 1) above partial 1), so each pair
+        // seen in the same frame gives one slope, free of partial 1.
+        upper.retain(|&(k, _)| k >= 2);
+        for (i, &(j, cj)) in upper.iter().enumerate() {
+            for &(k, ck) in &upper[i + 1..] {
+                let d = (k * k) as f32 - (j * j) as f32;
+                self.slopes.push_back((ck - cj) / d);
+            }
+        }
+        while self.slopes.len() > 3 * MAX_OFFSET_SAMPLES {
+            self.slopes.pop_front();
+        }
+        let slope =
+            if STIFFNESS_RANGE_HZ.contains(&target_hz) && self.slopes.len() >= MIN_OFFSET_SAMPLES {
+                median(self.slopes.iter().copied())
+            } else {
+                None
+            };
 
         let (mut sum, mut weight) = (0.0f32, 0.0f32);
-        for track in &self.tracks[1..] {
+        // The model needs an upper partial steering this frame; without
+        // one, partial 1 alone reads as before.
+        let model_ready = slope.is_some()
+            && self.tracks[2..].iter().any(|tr| {
+                tr.recent
+                    .back()
+                    .is_some_and(|&(seen, _)| t.saturating_sub(seen) <= MAX_PARTIAL_AGE)
+                    && tr.jitter().is_some()
+            });
+        for (k, track) in self.tracks.iter().enumerate().skip(1) {
+            // Partial 1's distance from the model is exactly what the
+            // model is there to ignore: a steady but offset partial 1
+            // would still pull the average by its weight.
+            if k == 1 && model_ready {
+                continue;
+            }
             // Only partials seen lately steer it: a frame where the
             // analyzer misses a steady partial must not hand the needle to
             // a wandering one.
@@ -243,6 +301,13 @@ impl SteadyReading {
                 (track.jitter(), median(track.offsets.iter().copied()))
             else {
                 continue;
+            };
+            // In the stiffness range, partial k sits `slope * (k^2 - 1)`
+            // above partial 1 by the stiff-string model, whatever partial 1
+            // itself did during the strike.
+            let offset = match slope {
+                Some(b) if model_ready => b * (k * k - 1) as f32,
+                _ => offset,
             };
             let w = 1.0 / (jitter + JITTER_FLOOR_CENTS).powi(2);
             sum += w * (c - offset);
@@ -351,6 +416,55 @@ mod tests {
             last_err.abs() < 1.0,
             "reading lags the glide by {last_err} c"
         );
+    }
+
+    /// A stiff string whose partial 1 sounds `p1_off` cents away from where
+    /// the stiff-string model puts it, partials 2-4 on the model. Returns
+    /// the steady reading's median after 1 s, in cents vs the model's
+    /// partial 1.
+    fn read_offset_partial_1(f0: f32, p1_off: f32) -> f32 {
+        let b = 4e-4f32;
+        let mut s = SteadyReading::new(SR);
+        let mut out = vec![];
+        for ms in (400..3000).step_by(25) {
+            let t = ms as f32 / 1000.0;
+            let n = (0.4 * SR as f32) as usize;
+            let x: Vec<f32> = (0..n)
+                .map(|i| {
+                    let tt = t - 0.4 + i as f32 / SR as f32;
+                    (1..=4)
+                        .map(|k| {
+                            let kf = k as f32;
+                            let mut fk = kf * f0 * (1.0 + b * kf * kf).sqrt();
+                            if k == 1 {
+                                fk *= 2f32.powf(p1_off / 1200.0);
+                            }
+                            (TAU * fk * tt).sin() / kf
+                        })
+                        .sum()
+                })
+                .collect();
+            let r = p1(f0) * 2f32.powf(p1_off / 1200.0);
+            let o = s.push(Duration::from_millis(ms), &x, r, f0);
+            if t > 1.0 {
+                out.push(cents(o, p1(f0)));
+            }
+        }
+        median(out.into_iter()).unwrap()
+    }
+
+    #[test]
+    fn in_the_stiffness_range_an_offset_partial_1_does_not_drag_the_reading() {
+        // D3: partial 1 sounds 8 c below the rest of the string.
+        let c = read_offset_partial_1(146.8, -8.0);
+        assert!(c.abs() < 1.0, "reading {c} c from the model's partial 1");
+    }
+
+    #[test]
+    fn outside_the_stiffness_range_partial_1_keeps_its_own_offsets() {
+        // C5: same string shape, the reading stays on partial 1 as heard.
+        let c = read_offset_partial_1(523.0, -8.0);
+        assert!((c + 8.0).abs() < 1.0, "reading {c} c, partial 1 at -8 c");
     }
 
     #[test]
