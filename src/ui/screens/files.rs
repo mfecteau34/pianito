@@ -806,6 +806,7 @@ mod tests {
                     raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
                     touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
                     stringing: Default::default(),
+                    unison: Default::default(),
                     stretch: StretchMode::Register,
                     beep: false,
                     quick_mode: false,

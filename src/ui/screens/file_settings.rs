@@ -20,7 +20,8 @@ use crate::tuning::pitch_advice::note_name;
 use crate::tuning::profile::validate_profile_name;
 use crate::tuning::stretch::StretchMode;
 use crate::tuning::tuning_file::{
-    ProfileRef, StoredCurve, TuningSettings, RAISE_CAP_RANGE, RAISE_WAIT_RANGE, TOUCH_UP_RANGE,
+    ProfileRef, StoredCurve, TuningSettings, UnisonMethod, RAISE_CAP_RANGE, RAISE_WAIT_RANGE,
+    TOUCH_UP_RANGE,
 };
 use crate::ui::screens::files::TextField;
 use crate::ui::theme::Theme;
@@ -65,7 +66,7 @@ impl ProfileChoice {
     }
 }
 
-const FIELDS: usize = 14;
+const FIELDS: usize = 15;
 const A4: usize = 0;
 const TOLERANCE: usize = 1;
 const MAX_DEVIATION: usize = 2;
@@ -79,7 +80,8 @@ const RAISE_WAIT: usize = 9;
 const TOUCH_UP: usize = 10;
 const TWO_STRINGS: usize = 11;
 const THREE_STRINGS: usize = 12;
-const PROFILE: usize = 13;
+const UNISON: usize = 13;
+const PROFILE: usize = 14;
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -104,6 +106,7 @@ pub struct SettingsForm {
     raise_wait: TextField,
     touch_up: TextField,
     stringing: Stringing,
+    unison: UnisonMethod,
     /// The selected profile's name being typed (`R` on the profile field).
     renaming: Option<TextField>,
     /// Asking to confirm deleting the selected profile (`D`).
@@ -200,6 +203,7 @@ impl SettingsForm {
             raise_wait: TextField::new(&settings.raise_wait_days.to_string(), false),
             touch_up: TextField::new(&number(settings.touch_up), false),
             stringing: settings.stringing,
+            unison: settings.unison,
             renaming: None,
             confirm_delete: false,
             deletions: Vec::new(),
@@ -239,6 +243,12 @@ impl SettingsForm {
             CURVE_ON => self.curve_on = !self.curve_on,
             PROFILE => self.profile = step(self.profile, self.profiles.len()),
             TWO_STRINGS | THREE_STRINGS => self.move_stringing(if forward { 1 } else { -1 }),
+            UNISON => {
+                self.unison = match self.unison {
+                    UnisonMethod::Ear => UnisonMethod::Needle,
+                    UnisonMethod::Needle => UnisonMethod::Ear,
+                }
+            }
             _ => {}
         }
     }
@@ -486,6 +496,7 @@ impl SettingsForm {
             raise_wait_days,
             touch_up,
             stringing: self.stringing,
+            unison: self.unison,
             stretch: STRETCH_MODES[self.stretch],
             beep: self.beep,
             quick_mode: self.quick_mode,
@@ -512,6 +523,7 @@ impl SettingsForm {
             RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
             TWO_STRINGS => "First note with 2 strings, counting from the bass (look inside the piano). Tuning guides each string. Left/Right: one key, PgUp/PgDn: an octave.",
             THREE_STRINGS => "First note with 3 strings (often where the bass's wound strings end). Left/Right: one key, PgUp/PgDn: an octave.",
+            UNISON => "The other strings of a 2- or 3-string note, once the first is on target. By ear: each sounding with the first, until the beats stop. By needle: each alone, to the first string's reading.",
             TOUCH_UP => "Worst Notes First skips the notes already this close to their target, in cents, and ends when none is left (0-50; 0 = every note).",
             CURVE => "Path of a target-curve file; a copy is kept. Empty: none (the stretch mode decides). Unchanged: keep the copy.",
             CURVE_ON => "on: the curve gives the targets, whatever the stretch. off: kept in the file, the stretch decides.",
@@ -548,9 +560,9 @@ impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
         // Room for the "in use" lines when the terminal has it.
-        let wanted = 24 + (self.info.len() as u16).min(3);
+        let wanted = 25 + (self.info.len() as u16).min(3);
         let height = wanted
-            .min(area.height.saturating_sub(2).max(24))
+            .min(area.height.saturating_sub(2).max(25))
             .min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
@@ -625,6 +637,7 @@ impl Widget for &SettingsForm {
                 None,
                 choice(&note_name(self.stringing.three_from)),
             ),
+            ("Unisons", None, choice(self.unison.label())),
             (
                 "Profile",
                 self.renaming.as_ref(),
@@ -781,6 +794,7 @@ mod tests {
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
+            unison: Default::default(),
             stretch: StretchMode::Register,
             beep: false,
             quick_mode: false,
@@ -898,6 +912,24 @@ mod tests {
             assert!(!text.contains("(3)"), "{text}");
             assert!(text.contains("Pitch-raise wait (d) 21"), "{text}");
         }
+    }
+
+    #[test]
+    fn test_unison_method_toggles() {
+        let mut form = SettingsForm::new("P", &settings(), vec![]);
+        for _ in 0..UNISON {
+            form.handle_key(key(KeyCode::Down));
+        }
+        form.handle_key(key(KeyCode::Right));
+        assert_eq!(
+            form.handle_key(save()).unwrap().unwrap().unison,
+            UnisonMethod::Needle
+        );
+        form.handle_key(key(KeyCode::Left));
+        assert_eq!(
+            form.handle_key(save()).unwrap().unwrap().unison,
+            UnisonMethod::Ear
+        );
     }
 
     #[test]

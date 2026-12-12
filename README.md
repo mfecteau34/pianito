@@ -190,6 +190,16 @@ Flags:
   guides each string from it (Fix note and the profiling note line too).
   Saved in the tuning file; also in its Options form ("2 strings from",
   "3 strings from": `Left`/`Right` one key, `PgUp`/`PgDn` an octave).
+- `--unison <ear|needle>` (default `ear`) says how the other strings of a
+  2- or 3-string note are tuned once the first is on target. `ear`: each
+  sounds with the first and you tune until the beats stop. `needle`: each
+  sounds **alone** (move the mutes) and the needle's target becomes the
+  first string's reading, so the strings end up equal to each other even
+  when the first sits a little off the note's target; a line above the meter
+  shows that reading. Slow beats (one every 4-9 s for 1-2 c around G3) are
+  hard to hear, most of all with a fan or other machine running; the needle
+  reads a single string to about a cent. The note is saved against its own
+  target. Saved in the tuning file; also in its Options form ("Unisons").
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
   `--stretch` (in Concert Pitch and Worst Notes First sessions).
   Use it to follow another tuner's computed targets or a technician's record.
@@ -239,7 +249,8 @@ changes nothing) and a link to the piano's profile.
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
   target-curve file (type a path; a copy is kept; empty for none), whether
   that curve is in use (off: kept in the file, the stretch mode decides), the
-  pitch-raise cap and wait, the touch-up threshold, and the profile (pick a saved one with `←/→`). Numbers are checked against the
+  pitch-raise cap and wait, the touch-up threshold, the stringing, how
+  unisons are tuned (by ear or by needle), and the profile (pick a saved one with `←/→`). Numbers are checked against the
   same ranges as the options. From the menu, the new settings apply at once.
 - Options given on the command line only go into a **new** tuning file
   created at start, or into the file named with `--tuning-file NAME` (they
@@ -351,6 +362,8 @@ stretch = "railsback"
    - A0-A#1 (1 string): tune directly
    - B1-G#3 (bichord, 2 strings): 3 steps. Mute the right string, tune the left, then unmute and match the right
    - A3-C8 (trichord, 3 strings): 4 steps. Mute the outer strings, tune the center, then left and right unisons
+   - With `--unison needle`, each later string sounds alone and is matched
+     to the first string's reading on the needle instead of by ear
 
 ### Profile Piano and Worst Notes First
 

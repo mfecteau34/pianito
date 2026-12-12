@@ -91,6 +91,11 @@ pub struct Args {
     #[arg(long = "strings", value_name = "NOTE,NOTE", value_parser = crate::tuning::Stringing::parse)]
     pub stringing: Option<crate::tuning::Stringing>,
 
+    /// How the other strings of a 2- or 3-string note are tuned once the
+    /// first is on target (default: ear). Saved in the tuning file
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub unison: Option<crate::tuning::tuning_file::UnisonMethod>,
+
     /// Tune to a target curve read from FILE instead of the stretch mode:
     /// one `note, cents` line per key (cents from equal temperament; keys
     /// left out are interpolated). See the README for the format.
@@ -126,6 +131,7 @@ impl Args {
             raise_wait_days: self.raise_wait_days,
             touch_up: self.touch_up,
             stringing: self.stringing,
+            unison: self.unison,
             stretch: self.stretch,
             beep: match (self.beep, self.no_beep) {
                 (true, _) => Some(true),
@@ -365,6 +371,7 @@ impl Config {
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
+            unison: Default::default(),
             stretch: self.stretch,
             beep: self.beep,
             quick_mode: self.default_mode == "quick",
@@ -393,6 +400,7 @@ impl Config {
                 .touch_up
                 .unwrap_or(crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS),
             stringing: args.stringing.unwrap_or_default(),
+            unison: args.unison.unwrap_or_default(),
             target_curve_path: args.target_curve.clone(),
             target_curve: None,
             profile_path: args.profile.clone(),
@@ -428,6 +436,8 @@ pub struct EffectiveConfig {
     pub touch_up: f32,
     /// How many strings each note has.
     pub stringing: crate::tuning::Stringing,
+    /// How the other strings of a unison are tuned.
+    pub unison: crate::tuning::tuning_file::UnisonMethod,
     /// `--target-curve` file, if given (CLI only). `main` loads it into
     /// [`Self::target_curve`] before the TUI starts, so a bad file is
     /// reported on the terminal instead of inside the interface.
@@ -481,6 +491,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -514,6 +525,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -542,6 +554,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -570,6 +583,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -601,6 +615,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -629,6 +644,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -660,6 +676,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -782,6 +799,7 @@ mod tests {
             raise_wait_days: None,
             touch_up: None,
             stringing: Default::default(),
+            unison: Default::default(),
             no_beep: false,
             tuning_file: None,
             no_quick: false,
@@ -939,6 +957,30 @@ mod raise_tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn unison_defaults_to_ear_and_takes_needle() {
+        use crate::tuning::tuning_file::UnisonMethod;
+        let args = Args::try_parse_from(["pianito"]).unwrap();
+        assert_eq!(
+            Config::default().merge_with_args(&args).unison,
+            UnisonMethod::Ear
+        );
+        let args = Args::try_parse_from(["pianito", "--unison", "needle"]).unwrap();
+        assert_eq!(args.unison, Some(UnisonMethod::Needle));
+        assert_eq!(
+            Config::default().merge_with_args(&args).unison,
+            UnisonMethod::Needle
+        );
+        assert_eq!(args.setting_overrides().names(), vec!["--unison"]);
+        let mut settings = Config::default().base_settings();
+        assert_eq!(
+            args.setting_overrides().apply(&mut settings),
+            vec!["--unison"]
+        );
+        assert_eq!(settings.unison, UnisonMethod::Needle);
+        assert!(Args::try_parse_from(["pianito", "--unison", "eye"]).is_err());
     }
 
     #[test]
