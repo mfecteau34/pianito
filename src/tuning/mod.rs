@@ -10,6 +10,7 @@ pub mod session;
 pub mod stretch;
 pub mod temperament;
 pub mod tuning_file;
+pub mod verification;
 
 pub use flow::{CurrentNote, TuningFlow};
 pub use notes::{Note, Stringing, NOTES, NOTE_COUNT};

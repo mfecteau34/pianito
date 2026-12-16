@@ -83,10 +83,68 @@ fn energy_onset(samples: impl Iterator<Item = f32>, frame_len: usize) -> Option<
 /// Shared buffer for audio samples.
 struct SharedBuffer {
     samples: VecDeque<f32>,
+    /// Every sample since [`Recorder::start`], while one is recording.
+    recording: Recorder,
     /// Flag to indicate new samples are available.
     new_data: bool,
     /// Ring-buffer ceiling in samples, sized from the device rate in `new`.
     max_samples: usize,
+}
+
+/// Records a take in full: while started, every mono sample the input
+/// delivers is kept (the ring buffer only holds the last half second).
+/// Cheap to clone; all clones share the take. `Send`, unlike the stream.
+#[derive(Debug, Clone, Default)]
+pub struct Recorder {
+    inner: Arc<Mutex<Option<Vec<f32>>>>,
+}
+
+impl Recorder {
+    /// A recorder fed by nothing yet (tests push samples with [`push`]).
+    ///
+    /// [`push`]: Self::push
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Start a new take, dropping any unfinished one. `room` samples are
+    /// reserved up front so the audio callback doesn't allocate.
+    pub fn start(&self, room: usize) {
+        *self.inner.lock().unwrap() = Some(Vec::with_capacity(room));
+    }
+
+    /// Whether a take is being recorded.
+    pub fn is_recording(&self) -> bool {
+        self.inner.lock().unwrap().is_some()
+    }
+
+    /// Samples recorded so far in the current take (0 when none).
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().as_ref().map_or(0, Vec::len)
+    }
+
+    /// Whether the current take is empty (or none is recording).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A copy of the take so far, recording going on.
+    pub fn snapshot(&self) -> Vec<f32> {
+        self.inner.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    /// Stop and hand over the take (empty when none was recording).
+    pub fn stop(&self) -> Vec<f32> {
+        self.inner.lock().unwrap().take().unwrap_or_default()
+    }
+
+    /// Append samples to the take, if one is recording (the input stream
+    /// does this; tests too).
+    pub fn push(&self, samples: &[f32]) {
+        if let Some(take) = self.inner.lock().unwrap().as_mut() {
+            take.extend_from_slice(samples);
+        }
+    }
 }
 
 /// Downmix interleaved frames to mono f32 and append them to the shared
@@ -96,10 +154,18 @@ where
     T: Sample,
     f32: FromSample<T>,
 {
+    let recording = buf.recording.clone();
+    let mut take = recording.inner.lock().unwrap();
     for frame in data.chunks(channels) {
         let mono = frame.iter().map(|&s| f32::from_sample(s)).sum::<f32>() / channels as f32;
         buf.samples.push_back(mono);
+        if let Some(take) = take.as_mut() {
+            // Room is reserved in `start`: no allocation in the callback
+            // until a take outgrows it.
+            take.push(mono);
+        }
     }
+    drop(take);
 
     // Keep the retained window at its duration-sized ceiling.
     if buf.samples.len() > buf.max_samples {
@@ -176,6 +242,7 @@ where
 /// Microphone capture using the system's default input device.
 pub struct MicCapture {
     _stream: cpal::Stream,
+    recorder: Recorder,
     buffer: Arc<Mutex<SharedBuffer>>,
     error: Arc<Mutex<Option<String>>>,
     sample_rate: u32,
@@ -199,8 +266,10 @@ impl MicCapture {
         let stream_config: cpal::StreamConfig = config.into();
 
         let max_samples = window_samples(sample_rate, RETAINED_WINDOW);
+        let recorder = Recorder::new();
         let buffer = Arc::new(Mutex::new(SharedBuffer {
             samples: VecDeque::with_capacity(max_samples),
+            recording: recorder.clone(),
             new_data: false,
             max_samples,
         }));
@@ -230,6 +299,7 @@ impl MicCapture {
 
         Ok(Self {
             _stream: stream,
+            recorder,
             buffer,
             error,
             sample_rate,
@@ -315,6 +385,12 @@ impl MicCapture {
     /// instead of writing to stderr while the terminal is in raw mode.
     pub fn take_error(&self) -> Option<String> {
         self.error.lock().unwrap().take()
+    }
+
+    /// The handle that records every sample of this input in full, for
+    /// takes longer than the ring buffer ("Verify note").
+    pub fn recorder(&self) -> Recorder {
+        self.recorder.clone()
     }
 
     /// Build a [`MicReader`] over this capture's ring buffer.
@@ -490,9 +566,30 @@ mod tests {
     fn shared_buffer_with_cap(max_samples: usize) -> SharedBuffer {
         SharedBuffer {
             samples: VecDeque::new(),
+            recording: Recorder::new(),
             new_data: false,
             max_samples,
         }
+    }
+
+    #[test]
+    fn test_recorder_keeps_every_sample_while_started() {
+        let mut buf = shared_buffer_with_cap(4);
+        let recorder = buf.recording.clone();
+        push_mono_frames(&mut buf, &[0.1f32, 0.2], 1);
+        assert!(!recorder.is_recording());
+        recorder.start(16);
+        push_mono_frames(&mut buf, &[0.3f32, 0.5, 0.7, 0.9, 1.0, 1.0], 2);
+        push_mono_frames(&mut buf, &[0.2f32, 0.4, 0.6, 0.8], 1);
+        // The ring buffer kept its last 4; the take has all 7 mono samples.
+        assert_eq!(buf.samples.len(), 4);
+        assert_eq!(recorder.len(), 7);
+        assert_eq!(recorder.snapshot()[0], 0.4);
+        let take = recorder.stop();
+        assert_eq!(take.len(), 7);
+        assert!(!recorder.is_recording());
+        push_mono_frames(&mut buf, &[0.1f32], 1);
+        assert_eq!(recorder.len(), 0);
     }
 
     fn empty_shared_buffer() -> SharedBuffer {

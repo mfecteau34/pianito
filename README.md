@@ -200,6 +200,17 @@ Flags:
   hard to hear, most of all with a fan or other machine running; the needle
   reads a single string to about a cent. The note is saved against its own
   target. Saved in the tuning file; also in its Options form ("Unisons").
+- `--verify` checks each note once tuned: every string, then the unison, is
+  recorded for a few seconds and analysed with more time than the needle
+  has (see [Verify note](#verify-note)); a report says which string to
+  touch up. `--no-verify` turns it off. Saved in the tuning file; also in
+  its Options form ("Verify note"), and it can be turned on or off during
+  a session (`O`).
+- `--keep-recordings` keeps the takes of `--verify` as WAV files, with the
+  report as `report.json`, in the data folder's `recordings/<tuning
+  file>/<date>-<note>/<HHhMM>/` (`~/.local/share/pianito` on Linux): a
+  history of each tuning, note by note. `--no-keep-recordings` stops.
+  Saved in the tuning file; also in its Options form ("Keep recordings").
 - `--target-curve <FILE>` tunes every key to a curve you supply, in place of
   `--stretch` (in Concert Pitch and Worst Notes First sessions).
   Use it to follow another tuner's computed targets or a technician's record.
@@ -250,7 +261,8 @@ changes nothing) and a link to the piano's profile.
   target-curve file (type a path; a copy is kept; empty for none), whether
   that curve is in use (off: kept in the file, the stretch mode decides), the
   pitch-raise cap and wait, the touch-up threshold, the stringing, how
-  unisons are tuned (by ear or by needle), and the profile (pick a saved one with `←/→`). Numbers are checked against the
+  unisons are tuned (by ear or by needle), whether notes are verified and
+  their takes kept, and the profile (pick a saved one with `←/→`). Numbers are checked against the
   same ranges as the options. From the menu, the new settings apply at once.
 - Options given on the command line only go into a **new** tuning file
   created at start, or into the file named with `--tuning-file NAME` (they
@@ -293,7 +305,7 @@ Tuning files are JSON files in the pianito data directory
 | `N` / `E` / `O` / `D` | Tuning-file list: new / edit name and description / settings / delete (confirm with `Y`); `O` also in the menu (`S` works too) |
 | `Ctrl+S` | Tuning-file form: save |
 | `?` | Toggle the help overlay |
-| `O` | Options. On the tuning-file list and the menu: the Options form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the options in use, read-only (change them from the menu); `O` or `Esc` closes it. The audio input line carries a level meter (bar filling left to right from -60 to 0 dB, yellow from -12 dB, red from -3 dB: about to clip) and the background noise (the quietest level of the last 5 s): tap a microphone to see whether it is the one pianito hears |
+| `O` | Options. On the tuning-file list and the menu: the Options form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the options in use; the tolerance, touch-up threshold, unisons, Verify note, Keep recordings and lock beep can still change (`↑/↓` choose, `←/→` change, saved in the tuning file at once; unisons from the next note), the others are greyed: change them from the menu. `O` or `Esc` closes it. The audio input line carries a level meter (bar filling left to right from -60 to 0 dB, yellow from -12 dB, red from -3 dB: about to clip) and the background noise (the quietest level of the last 5 s): tap a microphone to see whether it is the one pianito hears |
 | `S` | Skip current note (on the Quick Tune calibration screen: skip calibration, use the configured A4 reference) |
 | `F` | During a tuning session: fix a note put out of tune by mistake (the wrong pin turned). Pick any note from the list (`Left`/`Right` one key, round the keyboard: left of A0 is C8; `PgUp`/`PgDn` an octave), `Enter`: all its strings are tuned again to this session's target, then you are back at the session's note. The session's order, position and completed notes don't change. `B`/`Space` stay within the fixed note; `Esc` comes back at once. In a pitch-raise session the target is at most the cap above the profile's reading (no start pitch is read again), unless "Raise limit" is set to ignore in the form |
 | `Esc` | Back: from a tuning session, calibration, profiling or the end screen to the menu (a tuning session is saved, and the menu's "Resume tuning" continues it where it was; during a fix, the first `Esc` ends the fix); from the menu to the tuning files |
@@ -364,6 +376,55 @@ stretch = "railsback"
    - A3-C8 (trichord, 3 strings): 4 steps. Mute the outer strings, tune the center, then left and right unisons
    - With `--unison needle`, each later string sounds alone and is matched
      to the first string's reading on the needle instead of by ear
+
+### Verify note
+
+With `--verify` (or "Verify note" in the Options), confirming a note's last
+string doesn't move on at once. The needle gives way to a short series of
+takes, shown step by step in its place:
+
+1. `Space`: two seconds of silence (the room alone, subtracted from every
+   analysis so a hum's peaks don't pose as partials), then **Strike!**: the
+   left string alone, struck once, firmly, left to ring.
+2. The same for each other string (move the mutes as asked), then the
+   unison with every mute removed. A take lasts 5 s (C5 and up) to 10 s
+   (below C2), a unison 8 to 20 s: its slow beats must pass several times.
+3. Each take is checked: a strike, not clipped, the right key. Otherwise
+   pianito says so: `Enter` records it again, `G` keeps it anyway.
+
+The takes are then analysed (a second or two). Each is searched for its
+partials on a long, zero-padded spectrum, partial 1 is followed slice by
+slice until the note fades and the medians are kept; the unison's partials
+2-5 are searched for beats, each beat rate giving the gap between two
+strings (partial 1 and the high partials beat on a single string too).
+Between C3 and B4, as the needle there, a string is read by partials 2 and
+up (partial 1 often sits off them, pulled by the bridge); elsewhere by
+partial 1's own peak (the stiff-string model in the bass). On 178 recorded
+takes it gives the same values as the independent field-test analyzer it
+was ported from, to 0.01 c.
+
+The report takes the meter's place:
+
+```
+ B5 · verification
+   1 left       +0.2 c   ok
+   2 center     -0.9 c   1.4 c below the others
+   3 right      +0.8 c   ok
+   unison       +0.7 c   beats too fast to measure here
+
+ Touch up the center string (2): bring it to about +0.5 c on the needle.
+```
+
+A string is sent back when it is outside the tolerance or more than 1 c
+from the others (it's the gap between strings that makes a unison beat).
+The strings inside the tolerance are grouped, and the largest group sets
+the level the others go to, so the fewest strings move; when most strings
+are off, everything goes to +0.5 c (strings settle down after tuning).
+`Enter` records the note with the verified value (the unison's) and the
+whole report; `1`-`3` goes back to that string alone, and `Space` there
+verifies again right away; `V` verifies again; `Esc` returns to the needle
+(`Space` verifies again); `S` (before the takes) skips verifying this note.
+Not in a pitch raise, which aims above on purpose.
 
 ### Profile Piano and Worst Notes First
 

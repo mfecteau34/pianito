@@ -7,7 +7,8 @@ use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Constraint, Layout, Rect},
     style::Modifier,
-    widgets::{Block, Borders, Paragraph, Widget},
+    text::Line,
+    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
 use crate::tuning::tuning_file::UnisonMethod;
@@ -220,8 +221,19 @@ fn render_too_small_message(inner: Rect, buf: &mut Buffer) {
     }
 }
 
+/// What "Verify note" shows in place of the instructions and the needle.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VerifyPanel {
+    /// The panel's lines.
+    pub lines: Vec<Line<'static>>,
+    /// The help line's keys.
+    pub help: String,
+}
+
 /// Main tuning screen state.
 pub struct TuningScreen {
+    /// "Verify note" running: drawn instead of the instructions and meter.
+    panel: Option<VerifyPanel>,
     /// Current note name.
     note_name: String,
     /// Current note index in tuning order.
@@ -370,6 +382,7 @@ impl TuningScreen {
         let chromatic_index = (midi - 21) as usize;
 
         Self {
+            panel: None,
             note_name: note_name.into(),
             note_index,
             chromatic_index,
@@ -395,6 +408,53 @@ impl TuningScreen {
             last_freq: None,
             reference_freq: None,
         }
+    }
+
+    /// Show "Verify note"'s panel instead of the instructions and meter
+    /// (`None`: back to them).
+    pub fn set_panel(&mut self, panel: Option<VerifyPanel>) {
+        self.panel = panel;
+    }
+
+    /// Whether "Verify note"'s panel is shown.
+    pub fn has_panel(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    /// The note's name, e.g. `C#4`.
+    pub fn note_name(&self) -> &str {
+        &self.note_name
+    }
+
+    /// The note's MIDI number.
+    pub fn midi(&self) -> u8 {
+        self.chromatic_index as u8 + 21
+    }
+
+    /// How many strings the note has.
+    pub fn string_count(&self) -> u8 {
+        self.string_count
+    }
+
+    /// The note's own target (Hz), whatever a matched string is tuned to.
+    pub fn note_target(&self) -> f32 {
+        self.target_freq
+    }
+
+    /// Back to string `n` (1 = leftmost) of a 2- or 3-string note, for a
+    /// touch-up. Returns `false` when the note has no such string step.
+    pub fn go_to_string(&mut self, n: u8) -> bool {
+        let step = match (self.string_count, n) {
+            (3, 1) => TuningStep::TuneLeft,
+            (3, 2) => TuningStep::TuneCenter,
+            (3, 3) => TuningStep::TuneRight,
+            (2, 1) => TuningStep::TuneBichord,
+            (2, 2) => TuningStep::TuneBichordRight,
+            _ => return false,
+        };
+        self.tuning_step = Some(step);
+        self.new_string();
+        true
     }
 
     /// How the other strings of a unison are tuned (`--unison`).
@@ -816,6 +876,33 @@ impl Widget for &TuningScreen {
                 Piano::full().current(Some(self.chromatic_index))
             };
             piano.render(piano_area, buf);
+        }
+
+        // "Verify note": its panel over the instructions and the meter.
+        if let Some(panel) = &self.panel {
+            let top = areas.instructions.unwrap_or(areas.meter);
+            let area = Rect {
+                height: areas.meter.y + areas.meter.height - top.y,
+                ..top
+            };
+            Clear.render(area, buf);
+            Paragraph::new(panel.lines.clone())
+                .wrap(Wrap { trim: false })
+                .render(
+                    Rect {
+                        x: area.x + 2,
+                        width: area.width.saturating_sub(4),
+                        ..area
+                    },
+                    buf,
+                );
+            if let Some(help_area) = areas.help {
+                Paragraph::new(panel.help.as_str())
+                    .style(Theme::muted())
+                    .alignment(Alignment::Center)
+                    .render(help_area, buf);
+            }
+            return;
         }
 
         // Instructions panel

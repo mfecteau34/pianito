@@ -66,7 +66,7 @@ impl ProfileChoice {
     }
 }
 
-const FIELDS: usize = 15;
+const FIELDS: usize = 17;
 const A4: usize = 0;
 const TOLERANCE: usize = 1;
 const MAX_DEVIATION: usize = 2;
@@ -81,7 +81,9 @@ const TOUCH_UP: usize = 10;
 const TWO_STRINGS: usize = 11;
 const THREE_STRINGS: usize = 12;
 const UNISON: usize = 13;
-const PROFILE: usize = 14;
+const VERIFY: usize = 14;
+const KEEP_RECORDINGS: usize = 15;
+const PROFILE: usize = 16;
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -107,6 +109,8 @@ pub struct SettingsForm {
     touch_up: TextField,
     stringing: Stringing,
     unison: UnisonMethod,
+    verify: bool,
+    keep_recordings: bool,
     /// The selected profile's name being typed (`R` on the profile field).
     renaming: Option<TextField>,
     /// Asking to confirm deleting the selected profile (`D`).
@@ -204,6 +208,8 @@ impl SettingsForm {
             touch_up: TextField::new(&number(settings.touch_up), false),
             stringing: settings.stringing,
             unison: settings.unison,
+            verify: settings.verify,
+            keep_recordings: settings.keep_recordings,
             renaming: None,
             confirm_delete: false,
             deletions: Vec::new(),
@@ -239,6 +245,8 @@ impl SettingsForm {
         match self.focus {
             STRETCH => self.stretch = step(self.stretch, STRETCH_MODES.len()),
             BEEP => self.beep = !self.beep,
+            VERIFY => self.verify = !self.verify,
+            KEEP_RECORDINGS => self.keep_recordings = !self.keep_recordings,
             MODE => self.quick_mode = !self.quick_mode,
             CURVE_ON => self.curve_on = !self.curve_on,
             PROFILE => self.profile = step(self.profile, self.profiles.len()),
@@ -499,6 +507,8 @@ impl SettingsForm {
             unison: self.unison,
             stretch: STRETCH_MODES[self.stretch],
             beep: self.beep,
+            verify: self.verify,
+            keep_recordings: self.keep_recordings,
             quick_mode: self.quick_mode,
             target_curve,
             profile: self.profiles[self.profile].reference.clone(),
@@ -518,6 +528,8 @@ impl SettingsForm {
             MAX_DEVIATION => "Readings further than this from the target are ignored (10-400; 80 keeps the previous key off the needle).",
             STRETCH => "railsback: generic. register / wide / profile: fitted from the profile (tuning needs one).",
             BEEP => "Beep once when a string enters the in-tune zone.",
+            VERIFY => "After each note, record every string and the unison and check them with a slower, more reliable analysis. A report tells which string to touch up. Can be changed during a session.",
+            KEEP_RECORDINGS => "Keep the takes of Verify note as WAV files, one folder per note and date, in the data folder's recordings (a history of each tuning).",
             MODE => "Mode preselected in the menu.",
             RAISE_CAP => "Pitch raise: the most a note goes up in one session, in cents (1-50; 5 is gentle on old strings).",
             RAISE_WAIT => "Pitch raise: days suggested between two sessions (1-365; 21 = 3 weeks).",
@@ -560,9 +572,9 @@ impl Widget for &SettingsForm {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let width = area.width.saturating_sub(4).min(100);
         // Room for the "in use" lines when the terminal has it.
-        let wanted = 25 + (self.info.len() as u16).min(3);
+        let wanted = 27 + (self.info.len() as u16).min(3);
         let height = wanted
-            .min(area.height.saturating_sub(2).max(25))
+            .min(area.height.saturating_sub(2).max(27))
             .min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
@@ -638,6 +650,16 @@ impl Widget for &SettingsForm {
                 choice(&note_name(self.stringing.three_from)),
             ),
             ("Unisons", None, choice(self.unison.label())),
+            (
+                "Verify note",
+                None,
+                choice(if self.verify { "on" } else { "off" }),
+            ),
+            (
+                "Keep recordings",
+                None,
+                choice(if self.keep_recordings { "on" } else { "off" }),
+            ),
             (
                 "Profile",
                 self.renaming.as_ref(),
@@ -797,6 +819,8 @@ mod tests {
             unison: Default::default(),
             stretch: StretchMode::Register,
             beep: false,
+            verify: false,
+            keep_recordings: false,
             quick_mode: false,
             target_curve: Some(StoredCurve {
                 source: "/gone/retouche-5c.csv".into(),

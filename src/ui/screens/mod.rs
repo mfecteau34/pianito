@@ -10,6 +10,7 @@ pub mod mode_select;
 pub mod profiling;
 pub mod raise_plan;
 pub mod tuning;
+pub mod verify;
 
 pub use a4_advice::{A4AdviceAction, A4AdviceScreen};
 pub use calibration::CalibrationScreen;

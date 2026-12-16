@@ -49,6 +49,26 @@ pub struct Args {
     #[arg(long)]
     pub no_beep: bool,
 
+    /// After each note, record every string and the unison and check them
+    /// with a slower, more reliable analysis; a report tells which string
+    /// to touch up. Saved in the tuning file.
+    #[arg(long, conflicts_with = "no_verify")]
+    pub verify: bool,
+
+    /// Stop verifying notes (in a tuning file saved with --verify).
+    #[arg(long)]
+    pub no_verify: bool,
+
+    /// Keep the takes of --verify as WAV files, one folder per note, in the
+    /// data folder's `recordings`. Saved in the tuning file.
+    #[arg(long, conflicts_with = "no_keep_recordings")]
+    pub keep_recordings: bool,
+
+    /// Stop keeping the takes (in a tuning file saved with
+    /// --keep-recordings).
+    #[arg(long)]
+    pub no_keep_recordings: bool,
+
     /// How piano stretch is applied to tuning targets.
     #[arg(long, value_enum)]
     pub stretch: Option<StretchMode>,
@@ -138,6 +158,16 @@ impl Args {
                 (_, true) => Some(false),
                 _ => None,
             },
+            verify: match (self.verify, self.no_verify) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
+            keep_recordings: match (self.keep_recordings, self.no_keep_recordings) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
             quick_mode: match (self.quick, self.no_quick) {
                 (true, _) => Some(true),
                 (_, true) => Some(false),
@@ -215,11 +245,14 @@ fn parse_raise_wait(s: &str) -> Result<u32, String> {
     Ok(days)
 }
 
+/// Accepted tolerances (cents).
+pub const TOLERANCE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=50.0;
+
 fn parse_tolerance(s: &str) -> Result<f32, String> {
     let cents: f32 = s
         .parse()
         .map_err(|_| format!("'{}' is not a valid number", s))?;
-    if !(0.5..=50.0).contains(&cents) {
+    if !TOLERANCE_RANGE.contains(&cents) {
         return Err("tolerance must be between 0.5 and 50 cents".to_string());
     }
     Ok(cents)
@@ -374,6 +407,8 @@ impl Config {
             unison: Default::default(),
             stretch: self.stretch,
             beep: self.beep,
+            verify: false,
+            keep_recordings: false,
             quick_mode: self.default_mode == "quick",
             target_curve: None,
             profile: None,
@@ -386,6 +421,8 @@ impl Config {
             a4: args.a4.unwrap_or(self.a4),
             tolerance: args.tolerance.unwrap_or(self.tolerance),
             beep: (args.beep || self.beep) && !args.no_beep,
+            verify: args.verify,
+            keep_recordings: args.keep_recordings,
             quick_mode: (args.quick || self.default_mode == "quick") && !args.no_quick,
             resume: args.resume,
             stretch: args.stretch.unwrap_or(self.stretch),
@@ -418,6 +455,10 @@ pub struct EffectiveConfig {
     pub tolerance: f32,
     /// Enable beep on lock.
     pub beep: bool,
+    /// Verify each note after tuning it.
+    pub verify: bool,
+    /// Keep the verification takes as WAV files.
+    pub keep_recordings: bool,
     /// Use quick tune mode.
     pub quick_mode: bool,
     /// Resume previous session.
@@ -493,6 +534,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -527,6 +572,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -556,6 +605,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -585,6 +638,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -617,6 +674,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -646,6 +707,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -678,6 +743,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,
@@ -801,6 +870,10 @@ mod tests {
             stringing: Default::default(),
             unison: Default::default(),
             no_beep: false,
+            verify: false,
+            no_verify: false,
+            keep_recordings: false,
+            no_keep_recordings: false,
             tuning_file: None,
             no_quick: false,
             no_target_curve: false,

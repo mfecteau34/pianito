@@ -18,6 +18,16 @@ pub mod theme;
 pub use app::App;
 pub use status::{Severity, StatusId, StatusQueue};
 
+/// `path` with the home folder shown as `~`.
+pub fn short_path_str(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
+            format!("~{}", &path[home.len()..])
+        }
+        _ => path.to_string(),
+    }
+}
+
 /// Type alias for our terminal.
 pub type Tui = Terminal<CrosstermBackend<Stdout>>;
 

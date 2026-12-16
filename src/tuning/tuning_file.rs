@@ -180,6 +180,13 @@ pub struct TuningSettings {
     pub stretch: StretchMode,
     /// Lock beep.
     pub beep: bool,
+    /// After each note, record every string and the unison and check them
+    /// with the offline analysis ("Verify note").
+    #[serde(default)]
+    pub verify: bool,
+    /// Keep the takes of "Verify note" as WAV files, one folder per note.
+    #[serde(default)]
+    pub keep_recordings: bool,
     /// Quick Tune preselected in the menu.
     pub quick_mode: bool,
     /// Copy of the target curve, if any.
@@ -260,6 +267,10 @@ pub struct SettingOverrides {
     pub stretch: Option<StretchMode>,
     /// `--beep` (`Some(true)`) / `--no-beep` (`Some(false)`).
     pub beep: Option<bool>,
+    /// `--verify` / `--no-verify`.
+    pub verify: Option<bool>,
+    /// `--keep-recordings` / `--no-keep-recordings`.
+    pub keep_recordings: Option<bool>,
     /// `--quick` (`Some(true)`) / `--no-quick` (`Some(false)`).
     pub quick_mode: Option<bool>,
     /// `--target-curve`, already read.
@@ -313,6 +324,16 @@ impl SettingOverrides {
             Some(false) => names.push("--no-beep"),
             None => {}
         }
+        match self.verify {
+            Some(true) => names.push("--verify"),
+            Some(false) => names.push("--no-verify"),
+            None => {}
+        }
+        match self.keep_recordings {
+            Some(true) => names.push("--keep-recordings"),
+            Some(false) => names.push("--no-keep-recordings"),
+            None => {}
+        }
         match self.quick_mode {
             Some(true) => names.push("--quick"),
             Some(false) => names.push("--no-quick"),
@@ -357,6 +378,8 @@ impl SettingOverrides {
         set!(unison, "--unison");
         set!(stretch, "--stretch");
         set!(beep, "--beep");
+        set!(verify, "--verify");
+        set!(keep_recordings, "--keep-recordings");
         set!(quick_mode, "--quick");
         if self.clear_target_curve && settings.target_curve.is_some() {
             settings.target_curve = None;
@@ -504,6 +527,8 @@ mod tests {
             unison: Default::default(),
             stretch: StretchMode::Railsback,
             beep: false,
+            verify: false,
+            keep_recordings: false,
             quick_mode: false,
             target_curve: None,
             profile: None,

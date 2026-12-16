@@ -196,6 +196,22 @@ impl TuningFlow {
         self.advance()
     }
 
+    /// [`confirm_current_note`](Self::confirm_current_note) with "Verify
+    /// note"'s report kept on the completed note.
+    pub fn confirm_verified_note(
+        &mut self,
+        final_cents: f32,
+        report: crate::tuning::verification::Report,
+    ) -> bool {
+        if let Some(note) = self.tuning_order.note_at(self.current_note_idx) {
+            self.session.complete_note(note.display_name(), final_cents);
+            if let Some(done) = self.session.completed_notes.last_mut() {
+                done.verification = Some(report);
+            }
+        }
+        self.advance()
+    }
+
     /// Skip the current note without recording a completion (it must not
     /// count as 0.0 cents in progress or history). Returns `true` once the
     /// session is finished.

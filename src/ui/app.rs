@@ -6,7 +6,7 @@ use clap::ValueEnum;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{layout::Rect, widgets::Paragraph, Frame};
 
-use crate::audio::{LevelMeter, PartialAnalyzer, PitchDetector, SilenceWatchdog};
+use crate::audio::{LevelMeter, PartialAnalyzer, PitchDetector, Recorder, SilenceWatchdog};
 use crate::config::EffectiveConfig;
 use crate::tuning::flow::TuningFlow;
 use crate::tuning::order::TuningOrder;
@@ -18,6 +18,7 @@ use crate::tuning::temperament::Temperament;
 use crate::tuning::tuning_file::{
     ProfileRef, SettingOverrides, TuningFile, TuningFileStore, TuningSettings, UnisonMethod,
 };
+use crate::tuning::verification::{Phase, Report, Verification};
 use crate::tuning::Stringing;
 
 use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
@@ -114,6 +115,23 @@ pub struct App {
     stringing: Stringing,
     /// How the other strings of a unison are tuned (`--unison`).
     unison: UnisonMethod,
+    /// Verify each note after tuning it (`--verify`).
+    verify: bool,
+    /// Keep the verification takes as WAV files (`--keep-recordings`).
+    keep_recordings: bool,
+    /// Records the input in full for "Verify note" (`main` hands over the
+    /// microphone's; tests push samples into it).
+    recorder: Recorder,
+    /// The note being verified, if any.
+    verification: Option<Verification>,
+    /// The needle's value when the verification started: saved if it is
+    /// skipped.
+    verify_needle: f32,
+    /// A string sent back by the report: Space verifies again right away.
+    touch_up_pending: bool,
+    /// Where kept recordings go (tests set one; else the data folder's
+    /// `recordings`).
+    recordings_root: Option<std::path::PathBuf>,
     /// Since when confident readings have been landing beyond
     /// `max_deviation` without one inside it (`None` while readings count).
     out_of_range_since: Option<Instant>,
@@ -241,6 +259,13 @@ impl App {
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
             unison: UnisonMethod::default(),
+            verify: false,
+            keep_recordings: false,
+            recorder: Recorder::new(),
+            verification: None,
+            verify_needle: 0.0,
+            touch_up_pending: false,
+            recordings_root: None,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
             beep_enabled: false,
@@ -326,6 +351,8 @@ impl App {
         app.stringing = config.stringing;
         app.unison = config.unison;
         app.beep_enabled = config.beep;
+        app.verify = config.verify;
+        app.keep_recordings = config.keep_recordings;
         app.default_mode = if config.quick_mode {
             SelectedMode::QuickTune
         } else {
@@ -743,6 +770,8 @@ impl App {
             a4: settings.a4,
             tolerance: settings.tolerance,
             beep: settings.beep,
+            verify: settings.verify,
+            keep_recordings: settings.keep_recordings,
             quick_mode: settings.quick_mode,
             resume: false,
             stretch: settings.stretch,
@@ -1270,6 +1299,29 @@ impl App {
         if let Some(profiling) = &mut self.profiling {
             profiling.advance_animation(now);
         }
+        if let Some(v) = &mut self.verification {
+            v.tick(&self.recorder, now);
+        }
+        self.refresh_verify_panel();
+    }
+
+    /// The input recorder "Verify note" reads (`main` passes the
+    /// microphone's).
+    pub fn set_recorder(&mut self, recorder: Recorder) {
+        self.recorder = recorder;
+    }
+
+    /// Show the verification's panel on the tuning screen (or take it off).
+    fn refresh_verify_panel(&mut self) {
+        if let Some(tuning) = &mut self.tuning {
+            let panel = self
+                .verification
+                .as_ref()
+                .map(|v| crate::ui::screens::verify::panel(v, &self.recorder));
+            if panel.is_some() || tuning.has_panel() {
+                tuning.set_panel(panel);
+            }
+        }
     }
 
     /// Set the sample rate of the active audio input (called once by `main`
@@ -1472,6 +1524,9 @@ impl App {
         // An open settings overlay keeps every key (only `o`/`Esc` close
         // it), so `?` can't stack the help on top of it.
         if self.settings.is_open() {
+            if self.in_session() && self.change_session_setting(key) {
+                return;
+            }
             self.settings.handle_key(key);
             return;
         }
@@ -1562,6 +1617,10 @@ impl App {
     }
 
     fn handle_tuning_key(&mut self, key: KeyCode) {
+        if self.verification.is_some() {
+            self.handle_verify_key(key);
+            return;
+        }
         let fixing = self.tuning.as_ref().is_some_and(TuningScreen::is_fix);
         match key {
             KeyCode::Char('f') | KeyCode::Char('F') if !fixing => {
@@ -1629,6 +1688,156 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Start verifying the note just tuned (`needle_cents`: the needle's
+    /// value, saved if the verification is skipped).
+    fn start_verification(&mut self, needle_cents: f32) {
+        let Some(tuning) = &self.tuning else {
+            return;
+        };
+        let note = tuning.note_name().to_string();
+        let (midi, strings, target) = (tuning.midi(), tuning.string_count(), tuning.note_target());
+        let keep_in = if self.keep_recordings {
+            self.recordings_root().map(|root| {
+                crate::tuning::verification::recordings_folder(&root, &note, chrono::Local::now())
+            })
+        } else {
+            None
+        };
+        self.verify_needle = needle_cents;
+        self.touch_up_pending = false;
+        self.status.clear(StatusId::TouchUp);
+        self.verification = Some(Verification::new(
+            &note,
+            midi,
+            target as f64,
+            strings,
+            self.tolerance as f64,
+            self.sample_rate,
+            keep_in,
+        ));
+        self.refresh_verify_panel();
+    }
+
+    /// Where this tuning file's recordings are kept: the data folder's
+    /// `recordings/<file name>`.
+    fn recordings_root(&self) -> Option<std::path::PathBuf> {
+        let base = match &self.recordings_root {
+            Some(root) => root.clone(),
+            None => directories::ProjectDirs::from("", "", "pianito")?
+                .data_dir()
+                .join("recordings"),
+        };
+        let name: String = self
+            .current_file
+            .as_ref()
+            .map_or("no tuning file".to_string(), |f| f.name.clone())
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || " -_.".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        Some(base.join(name.trim()))
+    }
+
+    /// Keys while a note is verified.
+    fn handle_verify_key(&mut self, key: KeyCode) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum At {
+            Ready,
+            Recording,
+            Problem,
+            Analyzing,
+            Done,
+            Failed,
+        }
+        let Some(v) = &mut self.verification else {
+            return;
+        };
+        let at = match v.phase() {
+            Phase::Ready => At::Ready,
+            Phase::Silence | Phase::Recording => At::Recording,
+            Phase::Problem(_) => At::Problem,
+            Phase::Analyzing => At::Analyzing,
+            Phase::Done(_) => At::Done,
+            Phase::Failed(_) => At::Failed,
+        };
+        let now = Instant::now();
+        let lower = match key {
+            KeyCode::Char(c) => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+        match (at, key, lower) {
+            (_, KeyCode::Esc, _) => {
+                self.recorder.stop();
+                self.verification = None;
+                self.status.upsert(
+                    StatusId::TouchUp,
+                    "Verification left: [Space] verifies again",
+                    Severity::Info,
+                    Some(Duration::from_secs(8)),
+                    now,
+                );
+            }
+            (At::Ready, KeyCode::Enter, _) | (At::Ready, _, Some(' ')) => {
+                v.start(&self.recorder, now)
+            }
+            (At::Ready | At::Problem, _, Some('b')) => v.back(&self.recorder),
+            (At::Ready | At::Failed, _, Some('s')) => {
+                self.recorder.stop();
+                self.verification = None;
+                let cents = self.verify_needle;
+                self.record_note(cents, None);
+            }
+            (At::Recording, _, Some('r')) => v.redo(&self.recorder),
+            (At::Problem, KeyCode::Enter, _) | (At::Problem, _, Some(' ')) => {
+                v.redo(&self.recorder);
+                v.start(&self.recorder, now);
+            }
+            (At::Problem, _, Some('g')) => v.keep_anyway(),
+            (At::Done | At::Failed, _, Some('v')) => v.restart(&self.recorder),
+            (At::Done, KeyCode::Enter, _) => {
+                let report = v.report().cloned();
+                self.verification = None;
+                let cents = self.verify_needle;
+                self.record_note(cents, report);
+            }
+            (At::Done, _, Some(d @ '1'..='3')) => {
+                let n = d as u8 - b'0';
+                let Some(report) = v.report().cloned() else {
+                    return;
+                };
+                if n > report.strings.max(1) {
+                    return;
+                }
+                self.verification = None;
+                if let Some(tuning) = &mut self.tuning {
+                    if report.strings > 1 {
+                        tuning.go_to_string(n);
+                    }
+                    tuning.set_panel(None);
+                }
+                self.touch_up_pending = true;
+                self.out_of_tolerance_confirmed = false;
+                if let Some(flow) = &mut self.flow {
+                    flow.rearm_beep_latch();
+                }
+                self.status.upsert(
+                    StatusId::TouchUp,
+                    crate::ui::screens::verify::touch_up_hint(&report, n),
+                    Severity::Info,
+                    None,
+                    now,
+                );
+            }
+            _ => {}
+        }
+        self.refresh_verify_panel();
     }
 
     /// F during a session: open the "Fix a note" form.
@@ -2587,6 +2796,7 @@ impl App {
     /// Set up the tuning screen for the current note, or transition to the
     /// complete screen once the flow has run out of notes.
     fn setup_current_note(&mut self) {
+        self.leave_verification();
         let is_finished = match &self.flow {
             Some(flow) => flow.is_finished(),
             None => return,
@@ -2681,6 +2891,11 @@ impl App {
                 }
             }
             AppState::Tuning => {
+                // Verifying: the takes are being recorded, no needle and
+                // no lock beep (the microphone would record it).
+                if self.verification.is_some() {
+                    return;
+                }
                 // Pitch raise: first the start pitch (no target yet).
                 if let Some(tuning) = self.tuning.as_mut().filter(|t| t.awaits_start_pitch()) {
                     let center = tuning.detection_center();
@@ -2781,7 +2996,7 @@ impl App {
         }
 
         // For multi-string notes (bichord/trichord), advance through steps
-        if tuning.is_multi_string() && tuning.next_step() {
+        if tuning.is_multi_string() && !self.touch_up_pending && tuning.next_step() {
             // New step, new strike: re-arm the lock beep, and judge the new
             // string's reading on its own (issue #81)
             self.out_of_tolerance_confirmed = false;
@@ -2822,6 +3037,25 @@ impl App {
         self.out_of_tolerance_confirmed = false;
         self.status.clear(StatusId::OutOfTolerance);
 
+        // Verify note: each string and the unison are recorded and
+        // analysed first; the report's Enter records the note. Not in a
+        // pitch raise, which aims above on purpose.
+        let raising = self
+            .flow
+            .as_ref()
+            .is_some_and(|f| f.session().raise_cap.is_some());
+        if self.verify && !raising {
+            self.start_verification(cents);
+            return;
+        }
+        self.record_note(cents, None);
+    }
+
+    /// Record the tuned note (the needle's `cents`, or the verified value
+    /// of `report`) and move on.
+    fn record_note(&mut self, cents: f32, report: Option<Report>) {
+        self.touch_up_pending = false;
+        self.status.clear(StatusId::TouchUp);
         // A fix's last string: back to the session, nothing recorded.
         if self.tuning.as_ref().is_some_and(TuningScreen::is_fix) {
             self.end_fix();
@@ -2849,11 +3083,90 @@ impl App {
             .as_ref()
             .and_then(TuningScreen::note_cents)
             .unwrap_or(cents);
-        let finished = self
-            .flow
-            .as_mut()
-            .map(|flow| flow.confirm_current_note(cents));
+        let verified = report
+            .as_ref()
+            .and_then(Report::note_cents)
+            .map(|c| c as f32);
+        let finished = self.flow.as_mut().map(|flow| match report {
+            Some(report) => flow.confirm_verified_note(verified.unwrap_or(cents), report),
+            None => flow.confirm_current_note(cents),
+        });
         self.after_note_advance(finished);
+    }
+
+    /// Whether a session (profiling, tuning...) is on: the Options overlay
+    /// then only changes [`settings::SESSION_EDITABLE`].
+    fn in_session(&self) -> bool {
+        !matches!(self.state, AppState::Files | AppState::ModeSelect)
+    }
+
+    /// Options overlay during a session: Up/Down choose among the options
+    /// that can still change, Left/Right (Enter, Space) change it; saved in
+    /// the tuning file at once. Returns `true` when the key was used.
+    fn change_session_setting(&mut self, key: KeyCode) -> bool {
+        let forward = match key {
+            KeyCode::Up | KeyCode::Down => {
+                self.settings.move_selection(key == KeyCode::Down);
+                return true;
+            }
+            KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => true,
+            KeyCode::Left => false,
+            _ => return false,
+        };
+        let step = |v: f32, range: std::ops::RangeInclusive<f32>| {
+            let next = if forward { v + 0.5 } else { v - 0.5 };
+            next.clamp(*range.start(), *range.end())
+        };
+        let now = Instant::now();
+        match self.settings.selected() {
+            "Tolerance" => {
+                self.tolerance = step(self.tolerance, crate::config::TOLERANCE_RANGE);
+                if let Some(tuning) = &mut self.tuning {
+                    tuning.set_tolerance(self.tolerance);
+                }
+            }
+            "Touch-up threshold" => {
+                self.touch_up = step(self.touch_up, crate::tuning::tuning_file::TOUCH_UP_RANGE);
+            }
+            "Unisons" => {
+                self.unison = match self.unison {
+                    UnisonMethod::Ear => UnisonMethod::Needle,
+                    UnisonMethod::Needle => UnisonMethod::Ear,
+                };
+                self.status.upsert(
+                    StatusId::ResumeWarning,
+                    format!("Unisons {}: from the next note", self.unison.label()),
+                    Severity::Info,
+                    Some(Duration::from_secs(6)),
+                    now,
+                );
+            }
+            "Verify note" => self.verify = !self.verify,
+            "Keep recordings" => self.keep_recordings = !self.keep_recordings,
+            "Lock beep" => self.beep_enabled = !self.beep_enabled,
+            _ => return true,
+        }
+        if let Some(file) = &mut self.current_file {
+            let s = &mut file.settings;
+            s.tolerance = self.tolerance;
+            s.touch_up = self.touch_up;
+            s.unison = self.unison;
+            s.verify = self.verify;
+            s.keep_recordings = self.keep_recordings;
+            s.beep = self.beep_enabled;
+            file.modified_at = chrono::Utc::now();
+        }
+        self.save_current_file();
+        true
+    }
+
+    /// Drop any verification or pending touch-up (another note, the menu).
+    fn leave_verification(&mut self) {
+        if self.verification.take().is_some() {
+            self.recorder.stop();
+        }
+        self.touch_up_pending = false;
+        self.status.clear(StatusId::TouchUp);
     }
 
     /// Go back to previous step or previous note.
@@ -2974,6 +3287,7 @@ impl App {
 
     /// Reset to start a new session.
     fn reset(&mut self) {
+        self.leave_verification();
         self.state = AppState::ModeSelect;
         self.flow = None;
         self.profiling = None;
@@ -3125,10 +3439,11 @@ impl App {
         }
         if self.settings.is_open() {
             let rows = self.settings_rows();
-            let in_session = !matches!(self.state, AppState::Files | AppState::ModeSelect);
+            let in_session = self.in_session();
             frame.render_widget(
                 SettingsView::new(&rows)
                     .in_session(in_session)
+                    .selected(self.settings.selected())
                     .input_meter(self.input_meter.level_db(), self.input_meter.noise_db()),
                 area,
             );
@@ -3283,6 +3598,24 @@ impl App {
                 }
                 .to_string(),
             ),
+            (
+                "Verify note",
+                "--verify",
+                if self.verify {
+                    "on: after each note, record and check every string".to_string()
+                } else {
+                    "off".to_string()
+                },
+            ),
+            (
+                "Keep recordings",
+                "--keep-recordings",
+                match (self.keep_recordings, self.recordings_root()) {
+                    (true, Some(root)) => format!("on: {}", short_path(&root)),
+                    (true, None) => "on".to_string(),
+                    (false, _) => "off".to_string(),
+                },
+            ),
             ("Stretch", "--stretch", stretch),
             ("Target curve", "--target-curve", target_curve),
             ("Profile", "--profile", profile),
@@ -3334,6 +3667,8 @@ mod tests {
             a4,
             tolerance: 5.0,
             beep: false,
+            verify: false,
+            keep_recordings: false,
             quick_mode: false,
             resume: false,
             stretch: StretchMode::Railsback,
@@ -3786,6 +4121,173 @@ mod tests {
         );
     }
 
+    /// A struck string `cents` from `target`, 1 s into a take of `secs`.
+    fn struck(target: f32, cents: f32, secs: f32, sample_rate: u32) -> Vec<f32> {
+        let f = target as f64 * 2f64.powf(cents as f64 / 1200.0);
+        let n = (secs * sample_rate as f32) as usize;
+        (0..n)
+            .map(|i| {
+                let i0 = sample_rate as usize;
+                if i < i0 {
+                    return 0.0;
+                }
+                let t = (i - i0) as f64 / sample_rate as f64;
+                let v: f64 = (1..=6)
+                    .map(|k| (std::f64::consts::TAU * k as f64 * f * t).sin() / k as f64)
+                    .sum();
+                (0.2 * v * (-t / 3.0).exp()) as f32
+            })
+            .collect()
+    }
+
+    /// Record every take of the verification under way, string `n` at
+    /// `cents[n - 1]` from the note's target, then wait for the report.
+    fn record_takes(app: &mut App, cents: &[f32]) {
+        let sr = app.sample_rate;
+        let target = app.tuning.as_ref().unwrap().note_target();
+        let midi = app.tuning.as_ref().unwrap().midi();
+        while let Some((take, _, _)) = app.verification.as_ref().unwrap().current() {
+            if !matches!(app.verification.as_ref().unwrap().phase(), Phase::Ready) {
+                break;
+            }
+            app.handle_key(KeyCode::Char(' '));
+            if matches!(app.verification.as_ref().unwrap().phase(), Phase::Silence) {
+                app.recorder.push(&vec![0.0001f32; sr as usize * 2]);
+                app.tick(Instant::now());
+            }
+            let c = match take {
+                crate::tuning::verification::Take::String(n) => cents[n as usize - 1],
+                crate::tuning::verification::Take::Unison => {
+                    cents.iter().sum::<f32>() / cents.len() as f32
+                }
+            };
+            app.recorder.push(&struck(target, c, take.secs(midi), sr));
+            app.tick(Instant::now());
+        }
+        let started = Instant::now();
+        while matches!(app.verification.as_ref().unwrap().phase(), Phase::Analyzing)
+            && started.elapsed() < Duration::from_secs(60)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            app.tick(Instant::now());
+        }
+    }
+
+    #[test]
+    fn test_verify_note_records_each_string_and_touches_up_the_one_off() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        app.verify = true;
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        while app.tuning.as_ref().unwrap().note_name() != "G3" {
+            app.skip_note();
+        }
+        let note = app.current_target_freq().unwrap();
+        app.confirm_note(); // mute -> center
+        app.confirm_note(); // center -> left
+        app.confirm_note(); // left -> right
+        app.update_pitch(note, 0.9);
+        let before = app.flow.as_ref().unwrap().session().completed_notes.len();
+        app.confirm_note(); // last string: the verification starts
+        assert!(app.verification.is_some());
+        assert_eq!(
+            app.flow.as_ref().unwrap().session().completed_notes.len(),
+            before,
+            "nothing recorded before the report"
+        );
+        app.tick(Instant::now());
+        let text = screen_text(&app, 100, 40);
+        assert!(text.contains("Verify G3 · take 1 of 4"), "{text}");
+        assert!(text.contains("[Space] Record"), "{text}");
+
+        // Readings are ignored while verifying (no needle, no beep).
+        let off = note * 2f32.powf(30.0 / 1200.0);
+        app.update_pitch(off, 0.9);
+        assert!(app.tuning.as_ref().unwrap().cents().abs() < 0.01);
+
+        // The center string 3 c low: the report sends it back.
+        record_takes(&mut app, &[0.0, -3.0, 0.2]);
+        let report = app.verification.as_ref().unwrap().report().cloned();
+        let report = report.expect("a report");
+        assert_eq!(report.advice.len(), 1, "{report:?}");
+        assert_eq!(report.advice[0].string, 2);
+        app.tick(Instant::now());
+        let text = screen_text(&app, 120, 40);
+        assert!(text.contains("Touch up the center string (2)"), "{text}");
+
+        app.handle_key(KeyCode::Char('2'));
+        assert!(app.verification.is_none());
+        assert_eq!(
+            app.tuning.as_ref().unwrap().tuning_step(),
+            Some(crate::ui::components::instructions::TuningStep::TuneCenter)
+        );
+        assert!(app
+            .status
+            .text_for(StatusId::TouchUp)
+            .is_some_and(|t| t.contains("center string")));
+
+        // Space on the touched-up string verifies again right away.
+        app.update_pitch(note, 0.9);
+        app.confirm_note();
+        assert!(app.verification.is_some());
+        record_takes(&mut app, &[0.0, 0.1, 0.2]);
+        let report = app.verification.as_ref().unwrap().report().cloned();
+        assert!(report.as_ref().is_some_and(Report::is_ok), "{report:?}");
+
+        app.handle_key(KeyCode::Enter);
+        let session = app.flow.as_ref().unwrap().session();
+        assert_eq!(session.completed_notes.len(), before + 1);
+        let saved = session.completed_notes.last().unwrap();
+        assert_eq!(saved.note, "G3");
+        let verified = saved.verification.as_ref().expect("the report is kept");
+        assert_eq!(verified.readings.len(), 3);
+        assert!(
+            (saved.final_cents as f64 - verified.unison_cents.unwrap()).abs() < 0.01,
+            "the verified unison is saved"
+        );
+        assert_ne!(app.tuning.as_ref().unwrap().note_name(), "G3");
+    }
+
+    #[test]
+    fn test_verification_can_be_skipped_or_left() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.verify = true;
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        // A single-string note.
+        while app.tuning.as_ref().unwrap().string_count() > 1 {
+            app.skip_note();
+        }
+        let note = app.current_target_freq().unwrap();
+        app.update_pitch(note * 2f32.powf(0.4 / 1200.0), 0.9);
+        app.confirm_note();
+        assert!(app.verification.is_some());
+        app.handle_key(KeyCode::Esc);
+        assert!(app.verification.is_none());
+        assert_eq!(
+            app.state(),
+            AppState::Tuning,
+            "Esc leaves the verification only"
+        );
+        app.confirm_note();
+        assert!(app.verification.is_some());
+        app.handle_key(KeyCode::Char('s'));
+        let saved = app
+            .flow
+            .as_ref()
+            .unwrap()
+            .session()
+            .completed_notes
+            .last()
+            .cloned();
+        let saved = saved.expect("skipping records the needle's value");
+        assert!((saved.final_cents - 0.4).abs() < 0.05);
+        assert!(saved.verification.is_none());
+    }
+
     #[test]
     fn test_unison_by_needle_saves_the_note_against_its_target() {
         let mut app = App::new();
@@ -4110,6 +4612,8 @@ mod tests {
             unison: Default::default(),
             stretch: StretchMode::Register,
             beep: false,
+            verify: false,
+            keep_recordings: false,
             quick_mode: false,
             target_curve: None,
             profile: None,
@@ -5498,6 +6002,8 @@ mod tuning_file_tests {
             unison: Default::default(),
             stretch: StretchMode::Railsback,
             beep: false,
+            verify: false,
+            keep_recordings: false,
             quick_mode: false,
             target_curve: None,
             profile: None,
@@ -5540,6 +6046,43 @@ mod tuning_file_tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn test_options_during_a_session_change_only_what_is_safe() {
+        let dir = TempDir::new().unwrap();
+        let store = TuningFileStore::at(dir.path());
+        store.save(&TuningFile::new("Piano", "", base())).unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        app.handle_key_event(key(KeyCode::Enter));
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.handle_key_event(key(KeyCode::Enter));
+        assert_eq!(app.state(), AppState::Tuning);
+        let a4 = app.configured_a4;
+        app.handle_key_event(key(KeyCode::Char('o')));
+        // Tolerance, Touch-up, Unisons, Verify note.
+        for _ in 0..3 {
+            app.handle_key_event(key(KeyCode::Down));
+        }
+        assert_eq!(app.settings.selected(), "Verify note");
+        let text = render_text(&app, 110, 40);
+        assert!(text.contains("▶ Verify note"), "{text}");
+        app.handle_key_event(key(KeyCode::Right));
+        assert!(app.verify);
+        assert!(app.settings.is_open(), "the overlay stays open");
+        app.handle_key_event(key(KeyCode::Up));
+        app.handle_key_event(key(KeyCode::Up));
+        app.handle_key_event(key(KeyCode::Up));
+        let tolerance = app.tolerance;
+        app.handle_key_event(key(KeyCode::Left));
+        assert_eq!(app.tolerance, tolerance - 0.5);
+        assert_eq!(app.configured_a4, a4, "locked options don't move");
+        let (saved, _) = store.list();
+        let saved = &saved[0].settings;
+        assert!(saved.verify, "saved in the tuning file");
+        assert_eq!(saved.tolerance, tolerance - 0.5);
+        app.handle_key_event(key(KeyCode::Char('o')));
+        assert!(!app.settings.is_open());
     }
 
     #[test]

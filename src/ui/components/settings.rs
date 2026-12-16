@@ -26,12 +26,46 @@ pub const KEY_HINT: &str = " [O] Options  [?] Help ";
 #[derive(Debug, Default)]
 pub struct SettingsOverlay {
     open: bool,
+    /// During a session: which of the options that can still change is
+    /// selected (an index into [`SESSION_EDITABLE`]).
+    selected: usize,
 }
+
+/// The options that can still change during a session, in the overlay's
+/// order: they don't touch the targets or how the session unfolds. The
+/// others are locked until the menu.
+pub const SESSION_EDITABLE: [&str; 6] = [
+    "Tolerance",
+    "Touch-up threshold",
+    "Unisons",
+    "Verify note",
+    "Keep recordings",
+    "Lock beep",
+];
 
 impl SettingsOverlay {
     /// Create a new, closed overlay.
     pub fn new() -> Self {
-        Self { open: false }
+        Self {
+            open: false,
+            selected: 0,
+        }
+    }
+
+    /// During a session: the selected option's label.
+    pub fn selected(&self) -> &'static str {
+        SESSION_EDITABLE[self.selected % SESSION_EDITABLE.len()]
+    }
+
+    /// During a session: select the next (`down`) or previous option that
+    /// can still change.
+    pub fn move_selection(&mut self, down: bool) {
+        let n = SESSION_EDITABLE.len();
+        self.selected = if down {
+            (self.selected + 1) % n
+        } else {
+            (self.selected + n - 1) % n
+        };
     }
 
     /// Whether the overlay is currently shown.
@@ -57,6 +91,7 @@ impl SettingsOverlay {
             true
         } else if toggle {
             self.open = true;
+            self.selected = 0;
             true
         } else {
             false
@@ -71,8 +106,10 @@ pub type SettingsRow = (&'static str, &'static str, String);
 /// One frame's view of the overlay.
 pub struct SettingsView<'a> {
     rows: &'a [SettingsRow],
-    /// Opened during a session: the settings are read-only here.
+    /// Opened during a session: only [`SESSION_EDITABLE`] can change here.
     in_session: bool,
+    /// During a session: the selected option.
+    selected: Option<&'static str>,
     /// The audio input's level and background noise (dBFS), drawn on the
     /// "Audio input" row.
     level_db: Option<f32>,
@@ -85,6 +122,7 @@ impl<'a> SettingsView<'a> {
         Self {
             rows,
             in_session: false,
+            selected: None,
             level_db: None,
             noise_db: None,
         }
@@ -104,6 +142,12 @@ impl<'a> SettingsView<'a> {
         self.in_session = in_session;
         self
     }
+
+    /// During a session: the option selected for a change.
+    pub fn selected(mut self, label: &'static str) -> Self {
+        self.selected = Some(label);
+        self
+    }
 }
 
 /// Width of the label column, including its trailing gap.
@@ -114,8 +158,7 @@ const SOURCE_WIDTH: usize = 17;
 /// Footer under the rows.
 const FOOTER: &str = "Set with CLI flags; saved in the tuning file.  [O] or [Esc] Close";
 /// Footer under the rows during a session.
-const SESSION_FOOTER: &str =
-    "Read-only during a session: change them from the menu (O).  [O] or [Esc] Close";
+const SESSION_FOOTER: &str = "[Up/Down] Choose  [Left/Right] Change (saved in the tuning file)  [O] or [Esc] Close. Greyed options are locked during a session: change them from the menu (O).";
 
 /// The row the level meter is drawn on.
 const METER_ROW: &str = "Audio input";
@@ -215,12 +258,36 @@ impl Widget for SettingsView<'_> {
                     }
                 }
             }
+            // During a session the options that can still change stand
+            // out (the selected one marked); the locked ones are greyed.
+            let editable = SESSION_EDITABLE.contains(label);
+            let locked = self.in_session && !editable && *label != METER_ROW;
+            let chosen = self.in_session && self.selected == Some(*label);
+            let label_style = if chosen {
+                Theme::selected()
+            } else if locked {
+                Theme::muted()
+            } else {
+                Theme::accent()
+            };
+            let value_style = if locked {
+                Theme::muted()
+            } else {
+                ratatui::style::Style::default()
+            };
+            let shown = if self.in_session && editable {
+                format!("{}{}", if chosen { "▶ " } else { "  " }, label)
+            } else if self.in_session {
+                format!("  {}", label)
+            } else {
+                label.to_string()
+            };
             for (i, part) in parts.into_iter().enumerate() {
                 lines.push(if i == 0 {
                     let mut spans = vec![
-                        Span::styled(format!("{:<LABEL_WIDTH$}", label), Theme::accent()),
+                        Span::styled(format!("{:<LABEL_WIDTH$}", shown), label_style),
                         Span::styled(format!("{:<SOURCE_WIDTH$}", source), Theme::muted()),
-                        Span::raw(part),
+                        Span::styled(part, value_style),
                     ];
                     spans.extend(beside.take().unwrap_or_default());
                     Line::from(spans)

@@ -36,6 +36,11 @@ pub struct CompletedNote {
     pub final_cents: f32,
     /// Timestamp when completed.
     pub timestamp: DateTime<Utc>,
+    /// "Verify note"'s report, when the note was verified: each string,
+    /// the unison and what was advised. `final_cents` is then the
+    /// verified value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<crate::tuning::verification::Report>,
 }
 
 impl CompletedNote {
@@ -50,6 +55,7 @@ impl CompletedNote {
             midi,
             final_cents,
             timestamp: Utc::now(),
+            verification: None,
         }
     }
 }

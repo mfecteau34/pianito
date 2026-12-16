@@ -809,6 +809,8 @@ mod tests {
                     unison: Default::default(),
                     stretch: StretchMode::Register,
                     beep: false,
+                    verify: false,
+                    keep_recordings: false,
                     quick_mode: false,
                     target_curve: None,
                     profile: None,

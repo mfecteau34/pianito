@@ -310,6 +310,8 @@ fn run_interactive(
     // the real device rate, not the `App::new` placeholder.
     app.set_sample_rate(sample_rate);
     app.set_input_device(mic.device_name());
+    // "Verify note" records whole takes, longer than the worker's window.
+    app.set_recorder(mic.recorder());
 
     // Audio output for the lock beep, opened the first time a tuning file
     // with the beep on is open; a missing output device degrades to a

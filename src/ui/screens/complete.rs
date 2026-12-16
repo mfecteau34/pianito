@@ -263,6 +263,7 @@ mod tests {
                 midi: 69,
                 final_cents: c,
                 timestamp: Utc::now(),
+                verification: None,
             })
             .collect()
     }
