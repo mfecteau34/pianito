@@ -24,6 +24,8 @@ pub enum FixNoteAction {
     /// Fix `midi`; `ignore_cap`: straight to its final target even in a
     /// pitch-raise session.
     Fix { midi: u8, ignore_cap: bool },
+    /// "Verify note" (V): verify `midi`, then touch it up if needed.
+    Verify { midi: u8 },
 }
 
 /// The form.
@@ -38,6 +40,8 @@ pub struct FixNoteForm {
     field: usize,
     /// The session note to come back to (1-based, as on screen).
     back_to: usize,
+    /// Opened by "Verify note" (V) rather than "Fix a note" (F).
+    verify: bool,
 }
 
 impl FixNoteForm {
@@ -50,12 +54,32 @@ impl FixNoteForm {
             ignore_cap: false,
             field: 0,
             back_to,
+            verify: false,
         }
+    }
+
+    /// "Verify note" (V): the same list, starting at `midi` (the note just
+    /// tuned), and no raise limit (the target is the session's).
+    pub fn verify(back_to: usize, midi: u8) -> Self {
+        Self {
+            midi: midi.clamp(21, 108),
+            cap: None,
+            ignore_cap: false,
+            field: 0,
+            back_to,
+            verify: true,
+        }
+    }
+
+    /// Whether it was opened by "Verify note".
+    pub fn is_verify(&self) -> bool {
+        self.verify
     }
 
     pub fn handle_key(&mut self, key: KeyCode) -> FixNoteAction {
         match key {
             KeyCode::Esc => return FixNoteAction::Cancel,
+            KeyCode::Enter if self.verify => return FixNoteAction::Verify { midi: self.midi },
             KeyCode::Enter => {
                 return FixNoteAction::Fix {
                     midi: self.midi,
@@ -90,20 +114,38 @@ impl FixNoteForm {
     }
 
     fn lines(&self) -> Vec<Line<'static>> {
-        let mut lines = vec![
-            Line::from(
-                "For a note knocked out of tune by mistake (the wrong pin turned): \
-                 retune all its strings to this session's target. Any note, \
-                 in this session's list or not.",
-            ),
-            Line::from(format!(
-                "The session's order and progress don't change: Space on the last \
-                 string, or Esc, comes back to note {}.",
-                self.back_to
-            ))
-            .style(Theme::muted()),
-            Line::from(""),
-        ];
+        let mut lines = if self.verify {
+            vec![
+                Line::from(
+                    "Record each string alone and the unison, and read how far each \
+                     is from this session's target. Any note, tuned in this session \
+                     or not. The report says which string to touch up, if any: that \
+                     string alone is then tuned, and verified again.",
+                ),
+                Line::from(format!(
+                    "The session's order and progress don't change: Enter on the \
+                     report, or Esc, comes back to note {}.",
+                    self.back_to
+                ))
+                .style(Theme::muted()),
+                Line::from(""),
+            ]
+        } else {
+            vec![
+                Line::from(
+                    "For a note knocked out of tune by mistake (the wrong pin turned): \
+                     retune all its strings to this session's target. Any note, \
+                     in this session's list or not.",
+                ),
+                Line::from(format!(
+                    "The session's order and progress don't change: Space on the last \
+                     string, or Esc, comes back to note {}.",
+                    self.back_to
+                ))
+                .style(Theme::muted()),
+                Line::from(""),
+            ]
+        };
         let label = |i: usize, text: &str| {
             let style = if self.field == i {
                 Theme::accent()
@@ -129,7 +171,9 @@ impl FixNoteForm {
             lines.push(Line::from(vec![label(1, "Raise limit"), Span::raw(value)]));
         }
         lines.push(Line::from(""));
-        let keys = if self.cap.is_some() {
+        let keys = if self.verify {
+            "[Enter] Verify  [Left/Right] Note  [Esc] Cancel"
+        } else if self.cap.is_some() {
             "[Enter] Fix  [Up/Down] Field  [Left/Right] Change  [Esc] Cancel"
         } else {
             "[Enter] Fix  [Left/Right] Note  [Esc] Cancel"
@@ -160,7 +204,11 @@ impl Widget for &FixNoteForm {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Theme::border())
-            .title(" Fix a note ")
+            .title(if self.verify {
+                " Verify a note "
+            } else {
+                " Fix a note "
+            })
             .title_style(Theme::title());
         let inner = block.inner(popup);
         block.render(popup, buf);

@@ -28,33 +28,18 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
             take_line(&mut lines);
             lines.push(Line::from(""));
             let secs = current.map_or(0.0, |(t, _, _)| t.secs(v.midi));
-            lines.push(Line::from(Span::styled(
-                "Listening: strike the key once, firmly, and let it ring.".to_string(),
-                Theme::in_tune().add_modifier(Modifier::BOLD),
-            )));
             lines.push(Line::from(format!(
-                "The take starts by itself at the strike and lasts {:.0} s.",
+                "[Space] starts a {:.0} s take: then strike once, firmly, and let it ring.",
                 secs
             )));
-            if let Some(off) = v.ignored() {
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "Last sound ignored: another note ({:+} c from {}).",
-                        off, v.note
-                    ),
-                    Theme::warning(),
-                )));
-            }
-            "[B] Previous take  [S] Skip verifying  [Esc] Back to tuning".to_string()
+            "[Space] Record  [B] Previous take  [S] Skip verifying  [Esc] Back to tuning"
+                .to_string()
         }
         Phase::Recording => {
             take_line(&mut lines);
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                format!(
-                    "Recording: let it ring...  {:.1} s",
-                    v.seconds_left(recorder)
-                ),
+                format!("Strike!  Let it ring...  {:.1} s", v.seconds_left(recorder)),
                 Theme::in_tune().add_modifier(Modifier::BOLD),
             )));
             "[R] Restart this take  [Esc] Back to tuning".to_string()
@@ -68,8 +53,8 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                     Theme::warning(),
                 )));
             }
-            lines.push(Line::from("Strike again to redo it: listening."));
-            "[G] Keep it anyway  [B] Previous take  [Esc] Back to tuning".to_string()
+            "[Space] Record it again  [G] Keep it anyway  [B] Previous take  [Esc] Back to tuning"
+                .to_string()
         }
         Phase::Analyzing => {
             lines.push(title(format!("Verify {}", v.note)));
@@ -90,11 +75,11 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
             report_lines(report, &mut lines);
             if report.strings > 1 {
                 format!(
-                    "[Enter] Next note  [1-{}] Touch up that string  [V] Verify again  [Esc] Back to tuning",
+                    "[Enter] Done  [1-{}] Touch up that string  [B] Redo the unison  [V] Verify again  [Esc] Back to tuning",
                     report.strings
                 )
             } else {
-                "[Enter] Next note  [1] Touch it up  [V] Verify again  [Esc] Back to tuning"
+                "[Enter] Done  [1] Touch it up  [B] Redo the take  [V] Verify again  [Esc] Back to tuning"
                     .to_string()
             }
         }
@@ -180,7 +165,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         )));
     } else if report.advice.is_empty() && !report.unison_beats() {
         lines.push(Line::from(Span::styled(
-            "In tune: [Enter] for the next note.",
+            "In tune: [Enter] to go on.",
             Theme::in_tune().add_modifier(Modifier::BOLD),
         )));
     }
@@ -200,6 +185,12 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
                 which, a.aim
             ),
             Theme::warning().add_modifier(Modifier::BOLD),
+        )));
+    }
+    if !report.advice.is_empty() && report.strings > 1 {
+        lines.push(Line::from(Span::styled(
+            "The number goes straight to that string alone: the others aren't tuned again, and its [Space] verifies again.",
+            Theme::muted(),
         )));
     }
     if report.advice.is_empty() && report.unison_beats() {
@@ -289,8 +280,7 @@ mod tests {
         let t = text(&p);
         assert!(t.contains("Verify B5 · take 1 of 4"), "{t}");
         assert!(t.contains("Left string alone: mute the others."), "{t}");
-        assert!(t.contains("Listening: strike the key"), "{t}");
-        assert!(!p.help.contains("Space"), "{}", p.help);
+        assert!(p.help.contains("[Space] Record"), "{}", p.help);
     }
 
     #[test]
@@ -326,6 +316,6 @@ mod tests {
             lines,
             help: String::new(),
         });
-        assert!(t.contains("In tune: [Enter] for the next note."), "{t}");
+        assert!(t.contains("In tune: [Enter] to go on."), "{t}");
     }
 }

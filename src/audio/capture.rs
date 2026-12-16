@@ -138,27 +138,6 @@ impl Recorder {
         self.inner.lock().unwrap().take().unwrap_or_default()
     }
 
-    /// A copy of the take from sample `start` on (empty past its end).
-    pub fn since(&self, start: usize) -> Vec<f32> {
-        self.inner
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or_else(Vec::new, |t| t.get(start..).unwrap_or(&[]).to_vec())
-    }
-
-    /// Drop all but the last `n` samples of the take, keeping its room;
-    /// returns how many were dropped (to listen for long without growing).
-    pub fn keep_last(&self, n: usize) -> usize {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(t) = inner.as_mut() else {
-            return 0;
-        };
-        let drop = t.len().saturating_sub(n);
-        t.drain(..drop);
-        drop
-    }
-
     /// Append samples to the take, if one is recording (the input stream
     /// does this; tests too).
     pub fn push(&self, samples: &[f32]) {

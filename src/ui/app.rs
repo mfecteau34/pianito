@@ -1627,6 +1627,18 @@ impl App {
                 self.open_fix_form();
                 return;
             }
+            KeyCode::Char('v') | KeyCode::Char('V') if !fixing => {
+                self.open_verify_form();
+                return;
+            }
+            // In a fix: verify the note being fixed, now.
+            KeyCode::Char('v') | KeyCode::Char('V') => {
+                if let Some(tuning) = &mut self.tuning {
+                    tuning.set_fix_verify();
+                }
+                self.start_verification(0.0);
+                return;
+            }
             // A fix stays on its note: no skipping, Esc comes back to the
             // session's note.
             KeyCode::Char('s') | KeyCode::Char('S') if fixing => return,
@@ -1772,7 +1784,17 @@ impl App {
             KeyCode::Char(c) => Some(c.to_ascii_lowercase()),
             _ => None,
         };
+        let fixing = self.tuning.as_ref().is_some_and(TuningScreen::is_fix);
         match (at, key, lower) {
+            // A verification opened with V (or after a fix) is a detour:
+            // Esc closes it, back to the session's note.
+            (_, KeyCode::Esc, _) if fixing => {
+                self.recorder.stop();
+                self.verification = None;
+                self.status.clear(StatusId::TouchUp);
+                self.touch_up_pending = false;
+                self.end_fix();
+            }
             (_, KeyCode::Esc, _) => {
                 self.recorder.stop();
                 self.verification = None;
@@ -1784,7 +1806,11 @@ impl App {
                     now,
                 );
             }
-            (At::Ready | At::Problem, _, Some('b')) => v.back(&self.recorder),
+            (At::Ready | At::Problem, KeyCode::Enter, _)
+            | (At::Ready | At::Problem, _, Some(' ')) => v.start(&self.recorder, now),
+            (At::Ready | At::Problem | At::Done | At::Failed, _, Some('b')) => {
+                v.back(&self.recorder)
+            }
             (At::Ready | At::Failed, _, Some('s')) => {
                 self.recorder.stop();
                 self.verification = None;
@@ -1792,7 +1818,6 @@ impl App {
                 self.record_note(cents, None);
             }
             (At::Recording, _, Some('r')) => v.redo(&self.recorder),
-            (At::Problem, KeyCode::Enter, _) => v.redo(&self.recorder),
             (At::Problem, _, Some('g')) => v.keep_anyway(),
             (At::Done | At::Failed, _, Some('v')) => v.restart(&self.recorder),
             (At::Done, KeyCode::Enter, _) => {
@@ -1857,7 +1882,38 @@ impl App {
                 self.fix_form = None;
                 self.start_fix(midi, ignore_cap);
             }
+            FixNoteAction::Verify { midi } => {
+                self.fix_form = None;
+                self.start_fix(midi, false);
+                if let Some(tuning) = &mut self.tuning {
+                    if tuning.is_fix() {
+                        tuning.set_fix_verify();
+                        self.start_verification(0.0);
+                    }
+                }
+            }
         }
+    }
+
+    /// V during a session: open "Verify note" on the note just tuned (or
+    /// the session's note before any), to pick any other.
+    fn open_verify_form(&mut self) {
+        let Some(flow) = &self.flow else {
+            return;
+        };
+        if flow.is_finished() {
+            return;
+        }
+        let midi = flow
+            .session()
+            .completed_notes
+            .last()
+            .map(|n| n.midi)
+            .filter(|m| *m >= 21)
+            .or_else(|| flow.current_note().map(|n| n.midi))
+            .unwrap_or(69);
+        let back_to = flow.current_note_index() + 1;
+        self.fix_form = Some(FixNoteForm::verify(back_to, midi));
     }
 
     /// Retune `midi`, any note, all its strings, to this session's target
@@ -3038,7 +3094,7 @@ impl App {
             .flow
             .as_ref()
             .is_some_and(|f| f.session().raise_cap.is_some());
-        if self.verify && !raising {
+        if (self.verify || self.touch_up_pending) && !raising {
             self.start_verification(cents);
             return;
         }
@@ -3050,8 +3106,12 @@ impl App {
     fn record_note(&mut self, cents: f32, report: Option<Report>) {
         self.touch_up_pending = false;
         self.status.clear(StatusId::TouchUp);
-        // A fix's last string: back to the session, nothing recorded.
+        // A fix's last string: back to the session, nothing recorded but a
+        // verification's report, on the note if the session tuned it.
         if self.tuning.as_ref().is_some_and(TuningScreen::is_fix) {
+            if let Some(report) = report {
+                self.keep_report_on_note(report);
+            }
             self.end_fix();
             return;
         }
@@ -3086,6 +3146,28 @@ impl App {
             None => flow.confirm_current_note(cents),
         });
         self.after_note_advance(finished);
+    }
+
+    /// A detour's verification report, kept on the session's note for it
+    /// (the latest, if tuned more than once), whose value it becomes.
+    fn keep_report_on_note(&mut self, report: Report) {
+        let Some(flow) = &mut self.flow else {
+            return;
+        };
+        let Some(note) = flow
+            .session_mut()
+            .completed_notes
+            .iter_mut()
+            .rev()
+            .find(|n| n.midi == report.midi)
+        else {
+            return;
+        };
+        if let Some(c) = report.note_cents() {
+            note.final_cents = c as f32;
+        }
+        note.verification = Some(report);
+        self.autosave_session();
     }
 
     /// Whether a session (profiling, tuning...) is on: the Options overlay
@@ -4144,8 +4226,7 @@ mod tests {
             if !matches!(app.verification.as_ref().unwrap().phase(), Phase::Ready) {
                 break;
             }
-            // Listening starts by itself; the strike starts the take.
-            app.tick(Instant::now());
+            app.handle_key(KeyCode::Char(' '));
             let c = match take {
                 crate::tuning::verification::Take::String(n) => cents[n as usize - 1],
                 crate::tuning::verification::Take::Unison => {
@@ -4192,7 +4273,7 @@ mod tests {
         app.tick(Instant::now());
         let text = screen_text(&app, 100, 40);
         assert!(text.contains("Verify G3 · take 1 of 4"), "{text}");
-        assert!(text.contains("Listening: strike the key"), "{text}");
+        assert!(text.contains("[Space] Record"), "{text}");
 
         // Readings are ignored while verifying (no needle, no beep).
         let off = note * 2f32.powf(30.0 / 1200.0);
@@ -4283,6 +4364,101 @@ mod tests {
         let saved = saved.expect("skipping records the needle's value");
         assert!((saved.final_cents - 0.4).abs() < 0.05);
         assert!(saved.verification.is_none());
+    }
+
+    #[test]
+    fn test_verify_note_is_a_detour_like_fix_note() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        // The option is off: V still verifies.
+        app.verify = false;
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        while app.tuning.as_ref().unwrap().note_name() != "G3" {
+            app.skip_note();
+        }
+        let note = app.current_target_freq().unwrap();
+        for _ in 0..3 {
+            app.confirm_note();
+        }
+        app.update_pitch(note, 0.9);
+        app.confirm_note(); // G3 recorded, no verification: the option is off
+        assert!(app.verification.is_none());
+        let session_note = app.tuning.as_ref().unwrap().note_name().to_string();
+        assert_ne!(session_note, "G3");
+
+        // V: the list opens on the note just tuned.
+        app.handle_key(KeyCode::Char('v'));
+        let form = app.fix_form.as_ref().expect("V opens the list");
+        assert!(form.is_verify());
+        assert_eq!(form.midi(), 55, "G3, just tuned");
+        app.handle_key(KeyCode::Enter);
+        assert!(app.fix_form.is_none());
+        assert!(app.tuning.as_ref().unwrap().is_fix());
+        assert!(app.verification.is_some(), "Enter starts verifying at once");
+        app.tick(Instant::now());
+        let text = screen_text(&app, 120, 40);
+        assert!(text.contains("Verify: G3"), "{text}");
+
+        // A bad unison take: B on the report records it alone again.
+        record_takes(&mut app, &[0.0, -3.0, 0.2]);
+        assert!(app.verification.as_ref().unwrap().report().is_some());
+        app.handle_key(KeyCode::Char('b'));
+        let v = app.verification.as_ref().unwrap();
+        assert_eq!(
+            v.current(),
+            Some((crate::tuning::verification::Take::Unison, 4, 4))
+        );
+        record_takes(&mut app, &[0.0, -3.0, 0.2]);
+        let report = app
+            .verification
+            .as_ref()
+            .unwrap()
+            .report()
+            .cloned()
+            .unwrap();
+        assert_eq!(report.advice.len(), 1);
+        assert_eq!(report.advice[0].string, 2);
+
+        // 2: straight to the center string; its Space verifies again,
+        // although the option is off.
+        app.handle_key(KeyCode::Char('2'));
+        assert!(app.verification.is_none());
+        assert!(app.tuning.as_ref().unwrap().is_fix(), "still in the detour");
+        app.update_pitch(note, 0.9);
+        app.handle_key(KeyCode::Char(' '));
+        assert!(app.verification.is_some(), "the touch-up verifies again");
+        record_takes(&mut app, &[0.0, 0.1, 0.2]);
+        assert!(app.verification.as_ref().unwrap().report().is_some());
+
+        // Enter: back to the session's note, the report kept on G3.
+        app.handle_key(KeyCode::Enter);
+        assert!(app.verification.is_none());
+        let tuning = app.tuning.as_ref().unwrap();
+        assert!(!tuning.is_fix());
+        assert_eq!(tuning.note_name(), session_note);
+        let g3 = app
+            .flow
+            .as_ref()
+            .unwrap()
+            .session()
+            .completed_notes
+            .iter()
+            .rev()
+            .find(|n| n.midi == 55)
+            .cloned()
+            .unwrap();
+        assert!(g3.verification.is_some(), "the report is kept on G3");
+
+        // Esc during a detour's verification: back to the session at once.
+        app.handle_key(KeyCode::Char('v'));
+        app.handle_key(KeyCode::Enter);
+        assert!(app.verification.is_some());
+        app.handle_key(KeyCode::Esc);
+        assert!(app.verification.is_none());
+        assert!(!app.tuning.as_ref().unwrap().is_fix());
+        assert_eq!(app.tuning.as_ref().unwrap().note_name(), session_note);
     }
 
     #[test]

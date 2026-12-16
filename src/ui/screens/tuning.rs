@@ -287,6 +287,8 @@ pub struct TuningScreen {
     raise: Option<RaiseNote>,
     /// "Fix a note": the session note (1-based) to come back to.
     fix_back: Option<usize>,
+    /// The fix was opened by "Verify note" (V): titled so.
+    fix_verify: bool,
     /// The session's kind ("Worst Notes First"), first in the title.
     mode_label: Option<&'static str>,
     /// How the other strings of a unison are tuned.
@@ -403,6 +405,7 @@ impl TuningScreen {
             mute_level: 0.0,
             raise: None,
             fix_back: None,
+            fix_verify: false,
             mode_label: None,
             unison: UnisonMethod::default(),
             last_freq: None,
@@ -453,6 +456,9 @@ impl TuningScreen {
             _ => return false,
         };
         self.tuning_step = Some(step);
+        // A touch-up aims at the note's target (the report's advice is
+        // from it), not at another string's reading.
+        self.reference_freq = None;
         self.new_string();
         true
     }
@@ -532,6 +538,12 @@ impl TuningScreen {
     /// order; `back_to` (1-based) is the session note to come back to.
     pub fn set_fix(&mut self, back_to: usize) {
         self.fix_back = Some(back_to);
+    }
+
+    /// "Verify note" (V): the same detour as "Fix a note", opened to
+    /// verify the note first.
+    pub fn set_fix_verify(&mut self) {
+        self.fix_verify = true;
     }
 
     /// The session's kind, shown first in the title.
@@ -809,7 +821,11 @@ impl Widget for &TuningScreen {
             .borders(Borders::ALL)
             .border_style(Theme::border())
             .title({
-                let what = if self.is_fix() { "Fix" } else { "Tuning" };
+                let what = match (self.is_fix(), self.fix_verify) {
+                    (true, true) => "Verify",
+                    (true, false) => "Fix",
+                    _ => "Tuning",
+                };
                 match self.mode_label {
                     Some(mode) => format!(" {} · {}: {} ", mode, what, self.note_name),
                     None => format!(" {}: {} ", what, self.note_name),
@@ -934,10 +950,17 @@ impl Widget for &TuningScreen {
         // Pitch raise: one line above the meter.
         let mut meter_area = areas.meter;
         let fix_line = self.fix_back.map(|back| {
-            format!(
-                "Fixing {}: all its strings, then back to note {}",
-                self.note_name, back
-            )
+            if self.fix_verify {
+                format!(
+                    "Verifying {}, touching it up if needed, then back to note {}",
+                    self.note_name, back
+                )
+            } else {
+                format!(
+                    "Fixing {}: all its strings, then back to note {}",
+                    self.note_name, back
+                )
+            }
         });
         if let Some(line) = fix_line
             .or_else(|| self.raise_line())
@@ -982,20 +1005,22 @@ impl Widget for &TuningScreen {
         if let Some(help_area) = areas.help {
             let help_text = match self.fix_back {
                 Some(back) => format!(
-                    "{} Confirm  {} Back  {} Back to note {} now",
+                    "{} Confirm  {} Back  {} Verify  {} Back to note {} now",
                     Shortcuts::SPACE,
                     Shortcuts::BACK,
+                    Shortcuts::VERIFY,
                     Shortcuts::ESC,
                     back
                 ),
                 None => {
                     let full = format!(
-                        "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix note  {} Menu  {} Quit",
+                        "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix  {} Verify  {} Menu  {} Quit",
                         Shortcuts::SPACE,
                         Shortcuts::BACK,
                         Shortcuts::PIANO,
                         Shortcuts::SKIP,
                         Shortcuts::FIX,
+                        Shortcuts::VERIFY,
                         Shortcuts::ESC,
                         Shortcuts::QUIT
                     );
@@ -1004,11 +1029,12 @@ impl Widget for &TuningScreen {
                         full
                     } else {
                         format!(
-                            "{} Confirm  {} Back  {} Skip  {} Fix note  {} Menu  {} Quit",
+                            "{} Confirm  {} Back  {} Skip  {} Fix  {} Verify  {} Menu  {} Quit",
                             Shortcuts::SPACE,
                             Shortcuts::BACK,
                             Shortcuts::SKIP,
                             Shortcuts::FIX,
+                            Shortcuts::VERIFY,
                             Shortcuts::ESC,
                             Shortcuts::QUIT
                         )
@@ -1038,7 +1064,7 @@ mod tests {
                 .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
                 .collect();
             assert!(text.contains("[Esc] Menu  [Q] Quit"), "{text}");
-            assert!(text.contains("[F] Fix note"), "{text}");
+            assert!(text.contains("[F] Fix  [V] Verify"), "{text}");
             assert_eq!(text.contains("[P] Progress"), progress, "{text}");
         }
     }
