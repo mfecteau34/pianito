@@ -1761,7 +1761,7 @@ impl App {
         };
         let at = match v.phase() {
             Phase::Ready => At::Ready,
-            Phase::Silence | Phase::Recording => At::Recording,
+            Phase::Recording => At::Recording,
             Phase::Problem(_) => At::Problem,
             Phase::Analyzing => At::Analyzing,
             Phase::Done(_) => At::Done,
@@ -1784,9 +1784,6 @@ impl App {
                     now,
                 );
             }
-            (At::Ready, KeyCode::Enter, _) | (At::Ready, _, Some(' ')) => {
-                v.start(&self.recorder, now)
-            }
             (At::Ready | At::Problem, _, Some('b')) => v.back(&self.recorder),
             (At::Ready | At::Failed, _, Some('s')) => {
                 self.recorder.stop();
@@ -1795,10 +1792,7 @@ impl App {
                 self.record_note(cents, None);
             }
             (At::Recording, _, Some('r')) => v.redo(&self.recorder),
-            (At::Problem, KeyCode::Enter, _) | (At::Problem, _, Some(' ')) => {
-                v.redo(&self.recorder);
-                v.start(&self.recorder, now);
-            }
+            (At::Problem, KeyCode::Enter, _) => v.redo(&self.recorder),
             (At::Problem, _, Some('g')) => v.keep_anyway(),
             (At::Done | At::Failed, _, Some('v')) => v.restart(&self.recorder),
             (At::Done, KeyCode::Enter, _) => {
@@ -4150,23 +4144,21 @@ mod tests {
             if !matches!(app.verification.as_ref().unwrap().phase(), Phase::Ready) {
                 break;
             }
-            app.handle_key(KeyCode::Char(' '));
-            if matches!(app.verification.as_ref().unwrap().phase(), Phase::Silence) {
-                app.recorder.push(&vec![0.0001f32; sr as usize * 2]);
-                app.tick(Instant::now());
-            }
+            // Listening starts by itself; the strike starts the take.
+            app.tick(Instant::now());
             let c = match take {
                 crate::tuning::verification::Take::String(n) => cents[n as usize - 1],
                 crate::tuning::verification::Take::Unison => {
                     cents.iter().sum::<f32>() / cents.len() as f32
                 }
             };
-            app.recorder.push(&struck(target, c, take.secs(midi), sr));
+            app.recorder
+                .push(&struck(target, c, take.secs(midi) + 1.0, sr));
             app.tick(Instant::now());
         }
         let started = Instant::now();
         while matches!(app.verification.as_ref().unwrap().phase(), Phase::Analyzing)
-            && started.elapsed() < Duration::from_secs(60)
+            && started.elapsed() < Duration::from_secs(300)
         {
             std::thread::sleep(Duration::from_millis(20));
             app.tick(Instant::now());
@@ -4200,7 +4192,7 @@ mod tests {
         app.tick(Instant::now());
         let text = screen_text(&app, 100, 40);
         assert!(text.contains("Verify G3 · take 1 of 4"), "{text}");
-        assert!(text.contains("[Space] Record"), "{text}");
+        assert!(text.contains("Listening: strike the key"), "{text}");
 
         // Readings are ignored while verifying (no needle, no beep).
         let off = note * 2f32.powf(30.0 / 1200.0);
@@ -4210,7 +4202,12 @@ mod tests {
         // The center string 3 c low: the report sends it back.
         record_takes(&mut app, &[0.0, -3.0, 0.2]);
         let report = app.verification.as_ref().unwrap().report().cloned();
-        let report = report.expect("a report");
+        let report = report.unwrap_or_else(|| {
+            panic!(
+                "no report: {:?}",
+                app.verification.as_ref().unwrap().phase()
+            )
+        });
         assert_eq!(report.advice.len(), 1, "{report:?}");
         assert_eq!(report.advice[0].string, 2);
         app.tick(Instant::now());

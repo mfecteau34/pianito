@@ -22,9 +22,20 @@ use serde::{Deserialize, Serialize};
 use crate::audio::verify::{analyze_take, onset, peak_dbfs, TakeAnalysis, ValueSource};
 use crate::audio::Recorder;
 
-/// The room alone, before the first string: subtracted from every
-/// spectrum so a hum's peaks don't pose as partials.
-pub const SILENCE_SECS: f32 = 2.0;
+/// Room kept before the strike in each take: the analysis finds the strike
+/// in it, and the first take's, if quiet, is the room noise subtracted from
+/// every spectrum so a hum's peaks don't pose as partials.
+pub const PREROLL_SECS: f32 = 1.0;
+/// A strike: a 10 ms block at least this loud (dBFS)...
+const STRIKE_MIN_DBFS: f32 = -40.0;
+/// ...and this much above the loudest of the 80 ms before it (dB). On 203
+/// takes, strikes rose 20 dB or more; other sounds before them, 14 at most.
+const STRIKE_JUMP_DB: f32 = 15.0;
+/// Seconds after a strike to tell which note it was.
+const CONFIRM_SECS: f32 = 1.2;
+/// While listening, keep at most this much (s), trimmed to [`LISTEN_KEEP_SECS`].
+const LISTEN_MAX_SECS: f32 = 6.0;
+const LISTEN_KEEP_SECS: f32 = 2.0;
 /// Two strings further apart than this (cents) are worth a touch-up, even
 /// inside the tolerance: it's the gap between strings that makes a unison
 /// beat.
@@ -139,8 +150,6 @@ pub enum TakeProblem {
     StrikeTooLate,
     /// The note heard is this many cents from the key: the wrong key?
     WrongNote(i32),
-    /// The silence take was loud (peak dBFS).
-    NoisySilence(f32),
     /// No audio arrived from the input.
     NoAudio,
 }
@@ -154,32 +163,22 @@ impl TakeProblem {
                 "Clipped ({:.1} dBFS): strike softer or lower the input gain.",
                 db
             ),
-            Self::StrikeTooEarly => "Struck too early: strike after \"Strike!\".".to_string(),
+            Self::StrikeTooEarly => "Struck before listening began: strike again.".to_string(),
             Self::StrikeTooLate => {
                 "Struck too late: not enough sound after the strike.".to_string()
             }
             Self::WrongNote(c) => format!("The note heard is {:+} c off: the wrong key?", c),
-            Self::NoisySilence(db) => {
-                format!("The room was loud during the silence ({:.0} dBFS).", db)
-            }
             Self::NoAudio => "No sound from the audio input.".to_string(),
         }
     }
 }
 
 /// Check a take of `midi` (`silence`: the room alone).
-pub fn check_take(x: &[f32], sample_rate: u32, midi: u8, silence: bool) -> Vec<TakeProblem> {
+pub fn check_take(x: &[f32], sample_rate: u32, midi: u8) -> Vec<TakeProblem> {
     if x.is_empty() {
         return vec![TakeProblem::NoAudio];
     }
     let peak = peak_dbfs(x);
-    if silence {
-        return if peak > -30.0 {
-            vec![TakeProblem::NoisySilence(peak)]
-        } else {
-            vec![]
-        };
-    }
     let mut problems = Vec::new();
     if peak >= -0.5 {
         problems.push(TakeProblem::Clipped(peak));
@@ -512,11 +511,13 @@ impl Job {
 
     fn keep(&self, folder: &Path, report: &Report) -> anyhow::Result<()> {
         std::fs::create_dir_all(folder)?;
-        write_wav(
-            &folder.join(format!("{}_silence.wav", self.note)),
-            &self.silence,
-            self.sample_rate,
-        )?;
+        if !self.silence.is_empty() {
+            write_wav(
+                &folder.join(format!("{}_silence.wav", self.note)),
+                &self.silence,
+                self.sample_rate,
+            )?;
+        }
         for (take, x) in &self.takes {
             write_wav(
                 &folder.join(take.file_name(&self.note)),
@@ -537,13 +538,12 @@ impl Job {
 /// Where the verification stands.
 #[derive(Debug)]
 pub enum Phase {
-    /// Waiting for the user to start the current take.
+    /// Listening for the strike of the current take.
     Ready,
-    /// Recording the room before the first take.
-    Silence,
-    /// Recording the current take.
+    /// Recording the current take, struck.
     Recording,
-    /// The take has problems: redo it, or keep it anyway.
+    /// The take has problems: strike again to redo it, or keep it anyway
+    /// (listening meanwhile).
     Problem(Vec<TakeProblem>),
     /// The takes are being analysed.
     Analyzing,
@@ -573,7 +573,16 @@ pub struct Verification {
     /// The take being judged (kept until redone or accepted).
     pending: Vec<f32>,
     phase: Phase,
+    /// When listening or recording started (for a dead input).
     started: Option<Instant>,
+    /// Next sample to scan for a strike, and the last blocks' levels (dB).
+    scanned: usize,
+    levels: Vec<f32>,
+    /// The strike of the take being recorded (sample in the recorder).
+    onset: usize,
+    confirmed: bool,
+    /// The last strike ignored: another note, this far (c).
+    ignored: Option<i32>,
     keep_in: Option<PathBuf>,
     job: Option<Receiver<Result<Report, String>>>,
 }
@@ -608,6 +617,11 @@ impl Verification {
             pending: Vec::new(),
             phase: Phase::Ready,
             started: None,
+            scanned: 0,
+            levels: Vec::new(),
+            onset: 0,
+            confirmed: false,
+            ignored: None,
             keep_in,
             job: None,
         }
@@ -625,65 +639,132 @@ impl Verification {
             .map(|&t| (t, self.step + 1, self.plan.len()))
     }
 
-    /// Seconds left in the current recording (silence or take).
+    /// Seconds left in the current take, once struck.
     pub fn seconds_left(&self, recorder: &Recorder) -> f32 {
-        let secs = match (&self.phase, self.current()) {
-            (Phase::Silence, _) => SILENCE_SECS,
-            (Phase::Recording, Some((take, _, _))) => take.secs(self.midi),
-            _ => return 0.0,
-        };
-        (secs - recorder.len() as f32 / self.sample_rate as f32).max(0.0)
+        match (&self.phase, self.current()) {
+            (Phase::Recording, Some((take, _, _))) => {
+                let end = self.onset + self.samples(take.secs(self.midi));
+                end.saturating_sub(recorder.len()) as f32 / self.sample_rate as f32
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// The last sound heard that was another note: how far, in cents.
+    pub fn ignored(&self) -> Option<i32> {
+        self.ignored
     }
 
     fn samples(&self, secs: f32) -> usize {
         (secs * self.sample_rate as f32) as usize
     }
 
-    /// Start the current take (Space): the room first, once, then the take.
-    pub fn start(&mut self, recorder: &Recorder, now: Instant) {
-        if !matches!(self.phase, Phase::Ready | Phase::Problem(_)) || self.current().is_none() {
-            return;
-        }
-        self.pending.clear();
-        let longest = SILENCE_SECS.max(self.current().unwrap().0.secs(self.midi));
-        recorder.start(self.samples(longest + 1.0));
-        self.started = Some(now);
-        self.phase = if self.silence.is_empty() {
-            Phase::Silence
-        } else {
-            Phase::Recording
-        };
+    /// Whether it is waiting for a strike.
+    fn listening(&self) -> bool {
+        matches!(self.phase, Phase::Ready | Phase::Problem(_)) && self.current().is_some()
     }
 
-    /// Advance with time: end a recording once long enough, and pick up
-    /// the analysis once done. Returns `true` when something changed.
+    fn listen(&mut self, recorder: &Recorder, now: Instant) {
+        let secs = self.current().map_or(0.0, |(t, _, _)| t.secs(self.midi));
+        recorder.start(self.samples(LISTEN_MAX_SECS.max(PREROLL_SECS + secs) + 1.0));
+        self.started = Some(now);
+        self.onset = 0;
+        self.scanned = 0;
+        self.levels.clear();
+    }
+
+    /// Scan what came in since the last call for a strike: a sample index.
+    fn find_strike(&mut self, recorder: &Recorder) -> Option<usize> {
+        let block = (self.sample_rate / 100).max(1) as usize;
+        let x = recorder.since(self.scanned);
+        for c in x.chunks_exact(block) {
+            let rms = (c.iter().map(|&v| v * v).sum::<f32>() / block as f32).sqrt();
+            let db = 20.0 * (rms + 1e-9).log10();
+            let before = self.levels.len().saturating_sub(2);
+            let floor = self.levels[..before]
+                .iter()
+                .cloned()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let at = self.scanned;
+            self.scanned += block;
+            if self.levels.len() >= 8 && db >= STRIKE_MIN_DBFS && db - floor >= STRIKE_JUMP_DB {
+                self.levels.clear();
+                return Some(at);
+            }
+            self.levels.push(db);
+            if self.levels.len() > 10 {
+                self.levels.remove(0);
+            }
+        }
+        None
+    }
+
+    /// Advance with time: listen for the strike, end a take once long
+    /// enough, pick up the analysis once done. Returns `true` when
+    /// something changed.
     pub fn tick(&mut self, recorder: &Recorder, now: Instant) -> bool {
-        match self.phase {
-            Phase::Silence => {
-                if recorder.len() >= self.samples(SILENCE_SECS) {
-                    let silence = recorder.stop();
-                    let problems = check_take(&silence, self.sample_rate, self.midi, true);
-                    // A loud room is said, not refused: the take may still
-                    // read fine. The silence is kept either way.
-                    self.silence = silence;
-                    if !problems.is_empty() {
-                        self.phase = Phase::Problem(problems);
-                        self.silence.clear();
-                        return true;
-                    }
-                    let take = self.current().unwrap().0;
-                    recorder.start(self.samples(take.secs(self.midi) + 1.0));
+        let mut changed = false;
+        if self.listening() {
+            if !recorder.is_recording() {
+                self.listen(recorder, now);
+                return false;
+            }
+            match self.find_strike(recorder) {
+                Some(at) => {
+                    self.onset = at;
+                    self.confirmed = false;
+                    self.pending.clear();
                     self.started = Some(now);
                     self.phase = Phase::Recording;
-                    return true;
+                    changed = true;
                 }
-                self.check_dead(recorder, SILENCE_SECS, now)
+                None => {
+                    if recorder.len() > self.samples(LISTEN_MAX_SECS) {
+                        let dropped = recorder.keep_last(self.samples(LISTEN_KEEP_SECS));
+                        self.scanned = self.scanned.saturating_sub(dropped);
+                    }
+                    if matches!(self.phase, Phase::Ready) {
+                        return self.check_dead(recorder, 0.0, now);
+                    }
+                    return false;
+                }
             }
+        }
+        match self.phase {
             Phase::Recording => {
                 let take = self.current().unwrap().0;
-                if recorder.len() >= self.samples(take.secs(self.midi)) {
-                    let x = recorder.stop();
-                    let problems = check_take(&x, self.sample_rate, self.midi, false);
+                let len = recorder.len();
+                let pre = self.onset.min(self.samples(PREROLL_SECS));
+                if !self.confirmed && len >= self.onset + self.samples(CONFIRM_SECS) {
+                    let x = recorder.since(self.onset - pre);
+                    let strike = pre as f64 / self.sample_rate as f64;
+                    match heard_offset(&x, self.sample_rate, self.midi, strike) {
+                        Some(off) if off.abs() > 70 => {
+                            // Another key, or a knock: keep listening.
+                            recorder.stop();
+                            self.ignored = Some(off);
+                            self.phase = Phase::Ready;
+                            return true;
+                        }
+                        _ => {
+                            self.confirmed = true;
+                            self.ignored = None;
+                        }
+                    }
+                }
+                let end = self.onset + self.samples(take.secs(self.midi));
+                if self.confirmed && len >= end {
+                    let full = recorder.stop();
+                    let x = full[self.onset - pre..end.min(full.len())].to_vec();
+                    if self.silence.is_empty() {
+                        // The room before the first strike, if quiet.
+                        let quiet_end = self.onset.saturating_sub(self.samples(0.05));
+                        let room = full.get(self.onset - pre..quiet_end).unwrap_or(&[]);
+                        if room.len() >= self.samples(0.5) && peak_dbfs(room) <= -30.0 {
+                            self.silence = room.to_vec();
+                        }
+                    }
+                    let problems = check_take(&x, self.sample_rate, self.midi);
                     self.pending = x;
                     if problems.is_empty() {
                         self.accept_pending();
@@ -692,7 +773,7 @@ impl Verification {
                     }
                     return true;
                 }
-                self.check_dead(recorder, take.secs(self.midi), now)
+                changed | self.check_dead(recorder, take.secs(self.midi), now)
             }
             Phase::Analyzing => {
                 let Some(job) = &self.job else {
@@ -724,7 +805,7 @@ impl Verification {
     fn check_dead(&mut self, recorder: &Recorder, secs: f32, now: Instant) -> bool {
         let late = self.started.is_some_and(|s| {
             now.saturating_duration_since(s) > Duration::from_secs_f32(secs) + NO_AUDIO_GRACE
-        });
+        }) && recorder.len() < self.onset + self.samples(secs).max(1);
         if late {
             recorder.stop();
             self.phase = Phase::Problem(vec![TakeProblem::NoAudio]);
@@ -917,19 +998,18 @@ mod tests {
     fn checks_flag_a_missing_strike_and_a_clipped_one() {
         let quiet = vec![0.001f32; SR as usize * 4];
         assert!(matches!(
-            check_take(&quiet, SR, 60, false)[0],
+            check_take(&quiet, SR, 60)[0],
             TakeProblem::TooQuiet(_)
         ));
         let mut loud = vec![0.0f32; SR as usize * 4];
         for (i, v) in loud.iter_mut().enumerate().skip(SR as usize) {
             *v = (std::f32::consts::TAU * 261.6 * i as f32 / SR as f32).sin();
         }
-        let p = check_take(&loud, SR, 60, false);
+        let p = check_take(&loud, SR, 60);
         assert!(
             p.iter().any(|p| matches!(p, TakeProblem::Clipped(_))),
             "{p:?}"
         );
-        assert!(check_take(&quiet, SR, 60, true).is_empty());
     }
 
     #[test]
@@ -940,7 +1020,7 @@ mod tests {
             let t = (i - SR as usize) as f32 / SR as f32;
             *v = 0.3 * (std::f32::consts::TAU * 293.66 * t).sin() * (-t).exp();
         }
-        let p = check_take(&x, SR, 60, false);
+        let p = check_take(&x, SR, 60);
         assert!(
             p.iter()
                 .any(|p| matches!(p, TakeProblem::WrongNote(c) if *c > 150)),
@@ -976,19 +1056,20 @@ mod tests {
         let cents = [0.0, -3.0, 0.2];
         for i in 0..4 {
             assert!(matches!(v.phase(), Phase::Ready), "take {i}");
-            v.start(&recorder, now);
-            if i == 0 {
-                assert!(matches!(v.phase(), Phase::Silence));
-                recorder.push(&vec![0.0001f32; SR as usize * 2]);
-                assert!(v.tick(&recorder, now));
-            }
-            assert!(matches!(v.phase(), Phase::Recording));
+            // Listening starts by itself; no key.
+            assert!(!v.tick(&recorder, now));
+            assert!(recorder.is_recording());
             let (t, _, _) = v.current().unwrap();
             let x = match t {
-                Take::String(n) => take(target, cents[n as usize - 1], t.secs(62)),
-                Take::Unison => take(target, 0.0, t.secs(62)),
+                Take::String(n) => take(target, cents[n as usize - 1], t.secs(62) + 1.0),
+                Take::Unison => take(target, 0.0, t.secs(62) + 1.0),
             };
-            recorder.push(&x);
+            // Half a second of room: still listening.
+            recorder.push(&x[..SR as usize / 2]);
+            assert!(!v.tick(&recorder, now));
+            assert!(matches!(v.phase(), Phase::Ready));
+            // The strike, then the ring: the take ends by itself.
+            recorder.push(&x[SR as usize / 2..]);
             assert!(v.tick(&recorder, now));
         }
         assert!(matches!(v.phase(), Phase::Analyzing));
@@ -1007,11 +1088,58 @@ mod tests {
     }
 
     #[test]
+    fn a_knock_or_another_key_is_ignored_and_listening_goes_on() {
+        let target = 293.66;
+        let recorder = Recorder::new();
+        let mut v = Verification::new("D4", 62, target, 1, 2.0, SR, None);
+        let now = Instant::now();
+        v.tick(&recorder, now);
+        // Two and a half semitones above: another key.
+        recorder.push(&take(target * 2f64.powf(250.0 / 1200.0), 0.0, 3.0));
+        assert!(v.tick(&recorder, now));
+        assert!(matches!(v.phase(), Phase::Ready), "{:?}", v.phase());
+        assert!(v.ignored().is_some_and(|c| c > 150), "{:?}", v.ignored());
+        // Then the right key: recorded.
+        v.tick(&recorder, now);
+        recorder.push(&take(target, 0.0, 8.0));
+        assert!(v.tick(&recorder, now));
+        assert!(matches!(v.phase(), Phase::Analyzing), "{:?}", v.phase());
+        assert_eq!(v.ignored(), None);
+    }
+
+    #[test]
+    fn listening_long_keeps_little_and_still_finds_the_strike() {
+        let target = 293.66;
+        let recorder = Recorder::new();
+        let mut v = Verification::new("D4", 62, target, 1, 2.0, SR, None);
+        let now = Instant::now();
+        v.tick(&recorder, now);
+        // A minute of a quiet room, a second at a time, with a soft hum.
+        for s in 0..60 {
+            let hum: Vec<f32> = (0..SR as usize)
+                .map(|i| {
+                    let t = (s * SR as usize + i) as f32 / SR as f32;
+                    0.001 * (std::f32::consts::TAU * 60.0 * t).sin()
+                })
+                .collect();
+            recorder.push(&hum);
+            assert!(!v.tick(&recorder, now));
+            assert!(recorder.len() <= (LISTEN_MAX_SECS * SR as f32) as usize + SR as usize);
+        }
+        recorder.push(&take(target, 0.0, 8.0));
+        assert!(v.tick(&recorder, now));
+        assert!(matches!(v.phase(), Phase::Analyzing), "{:?}", v.phase());
+        v.wait();
+        let r = v.report().expect("a report");
+        assert!(r.readings[0].cents.abs() < 0.3, "{:?}", r.readings);
+    }
+
+    #[test]
     fn a_dead_input_is_reported() {
         let recorder = Recorder::new();
         let mut v = Verification::new("D4", 62, 293.66, 1, 2.0, SR, None);
         let now = Instant::now();
-        v.start(&recorder, now);
+        assert!(!v.tick(&recorder, now));
         assert!(!v.tick(&recorder, now));
         assert!(v.tick(&recorder, now + Duration::from_secs(10)));
         assert!(matches!(v.phase(), Phase::Problem(p) if p == &vec![TakeProblem::NoAudio]));
@@ -1025,10 +1153,10 @@ mod tests {
         let recorder = Recorder::new();
         let mut v = Verification::new("A4", 69, target, 1, 2.0, SR, Some(dir.clone()));
         let now = Instant::now();
-        v.start(&recorder, now);
-        recorder.push(&vec![0.0001f32; SR as usize * 2]);
         v.tick(&recorder, now);
-        recorder.push(&take(target, 0.0, 7.0));
+        let mut x = vec![0.0001f32; SR as usize];
+        x.extend(take(target, 0.0, 8.0));
+        recorder.push(&x);
         v.tick(&recorder, now);
         v.wait();
         let report = v.report().expect("a report");

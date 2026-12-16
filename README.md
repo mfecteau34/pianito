@@ -383,14 +383,18 @@ With `--verify` (or "Verify note" in the Options), confirming a note's last
 string doesn't move on at once. The needle gives way to a short series of
 takes, shown step by step in its place:
 
-1. `Space`: two seconds of silence (the room alone, subtracted from every
-   analysis so a hum's peaks don't pose as partials), then **Strike!**: the
-   left string alone, struck once, firmly, left to ring.
+1. The left string alone (mute the others as asked): pianito listens, and
+   the take starts by itself at the strike. Strike once, firmly, and let it
+   ring; no key to press. The second before the strike is kept: the first
+   take's, if quiet, is the room alone, subtracted from every analysis so a
+   hum's peaks don't pose as partials. A sound that isn't the note (another
+   key, a knock on the mutes) is ignored, and listening goes on.
 2. The same for each other string (move the mutes as asked), then the
    unison with every mute removed. A take lasts 5 s (C5 and up) to 10 s
    (below C2), a unison 8 to 20 s: its slow beats must pass several times.
-3. Each take is checked: a strike, not clipped, the right key. Otherwise
-   pianito says so: `Enter` records it again, `G` keeps it anyway.
+3. Each take is checked: not clipped, loud enough, the right key.
+   Otherwise pianito says so and listens again: strike again to redo the
+   take, or `G` keeps it anyway.
 
 The takes are then analysed (a second or two). Each is searched for its
 partials on a long, zero-padded spectrum, partial 1 is followed slice by

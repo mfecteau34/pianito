@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use crate::audio::Recorder;
-use crate::tuning::verification::{string_name, Phase, Reason, Report, Take, Verification};
+use crate::tuning::verification::{string_name, Phase, Reason, Report, Verification};
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
 
@@ -28,30 +28,33 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
             take_line(&mut lines);
             lines.push(Line::from(""));
             let secs = current.map_or(0.0, |(t, _, _)| t.secs(v.midi));
+            lines.push(Line::from(Span::styled(
+                "Listening: strike the key once, firmly, and let it ring.".to_string(),
+                Theme::in_tune().add_modifier(Modifier::BOLD),
+            )));
             lines.push(Line::from(format!(
-                "[Space] to record {:.0} s, then strike once, firmly, and let it ring.",
+                "The take starts by itself at the strike and lasts {:.0} s.",
                 secs
             )));
-            "[Space] Record  [B] Previous take  [S] Skip verifying  [Esc] Back to tuning"
-                .to_string()
-        }
-        Phase::Silence => {
-            take_line(&mut lines);
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "Silence, please: the room alone...  {:.1} s",
-                    v.seconds_left(recorder)
-                ),
-                Theme::warning().add_modifier(Modifier::BOLD),
-            )));
-            "[R] Restart this take  [Esc] Back to tuning".to_string()
+            if let Some(off) = v.ignored() {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "Last sound ignored: another note ({:+} c from {}).",
+                        off, v.note
+                    ),
+                    Theme::warning(),
+                )));
+            }
+            "[B] Previous take  [S] Skip verifying  [Esc] Back to tuning".to_string()
         }
         Phase::Recording => {
             take_line(&mut lines);
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                format!("Strike!  Let it ring...  {:.1} s", v.seconds_left(recorder)),
+                format!(
+                    "Recording: let it ring...  {:.1} s",
+                    v.seconds_left(recorder)
+                ),
                 Theme::in_tune().add_modifier(Modifier::BOLD),
             )));
             "[R] Restart this take  [Esc] Back to tuning".to_string()
@@ -65,8 +68,8 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                     Theme::warning(),
                 )));
             }
-            "[Enter] Record it again  [G] Keep it anyway  [B] Previous take  [Esc] Back to tuning"
-                .to_string()
+            lines.push(Line::from("Strike again to redo it: listening."));
+            "[G] Keep it anyway  [B] Previous take  [Esc] Back to tuning".to_string()
         }
         Phase::Analyzing => {
             lines.push(title(format!("Verify {}", v.note)));
@@ -238,15 +241,6 @@ pub fn touch_up_hint(report: &Report, n: u8) -> String {
     }
 }
 
-/// Seconds of the whole verification, for the help text.
-pub fn total_secs(midi: u8, strings: u8) -> f32 {
-    crate::tuning::verification::SILENCE_SECS
-        + Take::plan(strings)
-            .iter()
-            .map(|t| t.secs(midi))
-            .sum::<f32>()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,7 +289,8 @@ mod tests {
         let t = text(&p);
         assert!(t.contains("Verify B5 · take 1 of 4"), "{t}");
         assert!(t.contains("Left string alone: mute the others."), "{t}");
-        assert!(p.help.contains("[Space] Record"), "{}", p.help);
+        assert!(t.contains("Listening: strike the key"), "{t}");
+        assert!(!p.help.contains("Space"), "{}", p.help);
     }
 
     #[test]
@@ -332,10 +327,5 @@ mod tests {
             help: String::new(),
         });
         assert!(t.contains("In tune: [Enter] for the next note."), "{t}");
-    }
-
-    #[test]
-    fn total_time_of_a_mid_trichord() {
-        assert_eq!(total_secs(62, 3), 2.0 + 3.0 * 7.0 + 10.0);
     }
 }
