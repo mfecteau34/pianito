@@ -295,8 +295,12 @@ pub struct StringReading {
     /// Cents from the note's target.
     pub cents: f64,
     /// How it was read: partial 1's peak, the model (bass, or a partial 1
-    /// that moved too much), or partials 2 and up (C3-B4).
+    /// that moved too much), partials 2 and up (C3-B4), or halfway between
+    /// two pitches (false beats, C6 and up).
     pub source: ValueSource,
+    /// With two pitches: how far apart they are (cents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<f64>,
 }
 
 /// Why a string should be touched up.
@@ -374,6 +378,10 @@ impl Report {
                             string: *n,
                             cents,
                             source,
+                            apart: a
+                                .two_pitches
+                                .map(|(lo, hi)| hi - lo)
+                                .filter(|_| source == ValueSource::TwoPitches),
                         });
                     }
                 }
@@ -436,6 +444,14 @@ impl Report {
 /// than [`SPREAD_LIMIT_CENTS`] from the level. Aims are rounded to 0.5 c,
 /// what a needle can show.
 pub fn advise(readings: &[StringReading], tolerance: f64) -> Vec<Advice> {
+    // A string sounding two pitches can't be read closer than their gap:
+    // no advice for it, and it doesn't set the level for the others.
+    let sure: Vec<StringReading> = readings
+        .iter()
+        .filter(|r| r.source != ValueSource::TwoPitches)
+        .copied()
+        .collect();
+    let readings = &sure[..];
     let round = |v: f64| (v * 2.0).round() / 2.0;
     let n = readings.len();
     let mut good: Vec<f64> = readings
@@ -870,6 +886,7 @@ mod tests {
             string,
             cents,
             source: ValueSource::Peak,
+            apart: None,
         }
     }
 
@@ -891,6 +908,13 @@ mod tests {
         );
         assert_eq!(Take::plan(1), vec![Take::String(1)]);
         assert_eq!(Take::String(2).file_name("C#4"), "C#4_string2.wav");
+    }
+
+    #[test]
+    fn a_string_with_two_pitches_gets_no_advice() {
+        let mut r = [reading(1, 0.2), reading(2, -4.5), reading(3, 0.1)];
+        r[1].source = ValueSource::TwoPitches;
+        assert!(advise(&r, 2.0).is_empty());
     }
 
     #[test]

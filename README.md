@@ -426,8 +426,18 @@ The report takes the meter's place:
  Touch up the center string (2): bring it up to about +0.5 c on the needle, finishing upward.
 ```
 
+A reading may carry a tag, explained in a legend under the report:
+`(estimated)` when the string's pitch wavered during the take and the
+value is worked out from all its partials together; `(overtones)` from C3
+to B4, where the needle and the reading follow partials 2-4; `(two
+pitches, N c apart)` from C6 up, when a single string sounds two close
+pitches at once (false beats, a bridge or string defect): the value is
+halfway between and no touch-up is advised for that string, since which
+pitch is the louder changes from strike to strike.
+
 A string is sent back when it is outside the tolerance (the report says
-how far above or below the target) or more than 1 c from the others (it's the gap between strings that makes a unison beat).
+how far above or below the target) or more than 1 c from the others (it's
+the gap between strings that makes a unison beat).
 The strings inside the tolerance are grouped, and the largest group sets
 the level the others go to, so the fewest strings move; when most strings
 are off, everything goes to +0.5 c (strings settle down after tuning).

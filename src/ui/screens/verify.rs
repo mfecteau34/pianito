@@ -7,8 +7,11 @@ use ratatui::{
     text::{Line, Span},
 };
 
+use crate::audio::verify::ValueSource;
 use crate::audio::Recorder;
-use crate::tuning::verification::{string_name, Phase, Reason, Report, Verification};
+use crate::tuning::verification::{
+    string_name, Phase, Reason, Report, StringReading, Verification,
+};
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
 
@@ -150,15 +153,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Span::raw(format!("  {:<10}", name)),
             Span::raw(format!("{:>+6.1} c   ", r.cents)),
             Span::styled(comment, style),
-            Span::styled(
-                match r.source {
-                    crate::audio::verify::ValueSource::Peak => "",
-                    crate::audio::verify::ValueSource::Model => "  (model)",
-                    crate::audio::verify::ValueSource::Upper => "  (partials 2-4)",
-                }
-                .to_string(),
-                Theme::muted(),
-            ),
+            Span::styled(source_tag(r), Theme::muted()),
         ]));
     }
     if report.strings > 1 {
@@ -218,6 +213,11 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Theme::warning(),
         )));
     }
+    for (source, text) in LEGEND {
+        if report.readings.iter().any(|r| r.source == source) {
+            lines.push(Line::from(Span::styled(text.to_string(), Theme::muted())));
+        }
+    }
     if report.is_bass() {
         lines.push(Line::from(Span::styled(
             "Bass note: partial 1 is weak here, the reading is less certain.",
@@ -248,6 +248,37 @@ fn bring(now: f64, aim: f64) -> String {
     }
 }
 
+/// What the tag after a reading means, one line each, shown under the
+/// report for the tags it carries.
+const LEGEND: [(ValueSource, &str); 3] = [
+    (
+        ValueSource::Model,
+        "(estimated): the string's pitch wavered during the take, so it is worked out from all its partials together.",
+    ),
+    (
+        ValueSource::Upper,
+        "(overtones): from C3 to B4 the needle follows partials 2-4, the overtones, and so does this reading.",
+    ),
+    (
+        ValueSource::TwoPitches,
+        "(two pitches): the string sounds two close pitches at once (false beats: a bridge or string defect). The value is halfway between; no touch-up is advised, nothing can read it closer.",
+    ),
+];
+
+/// The tag after a reading: how it was read, when not straight off its
+/// own peak (see [`LEGEND`]).
+fn source_tag(r: &StringReading) -> String {
+    match r.source {
+        ValueSource::Peak => String::new(),
+        ValueSource::Model => "  (estimated)".to_string(),
+        ValueSource::Upper => "  (overtones)".to_string(),
+        ValueSource::TwoPitches => match r.apart {
+            Some(a) => format!("  (two pitches, {:.0} c apart)", a),
+            None => "  (two pitches)".to_string(),
+        },
+    }
+}
+
 /// The touch-up line for string `n` of a note of `strings` strings: where
 /// to bring it, from `report` if there is one.
 pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
@@ -272,7 +303,7 @@ pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tuning::verification::{Advice, StringReading};
+    use crate::tuning::verification::Advice;
 
     fn text(panel: &VerifyPanel) -> String {
         panel
@@ -293,6 +324,7 @@ mod tests {
             string,
             cents,
             source: crate::audio::verify::ValueSource::Peak,
+            apart: None,
         };
         Report {
             note: "B5".into(),
@@ -344,6 +376,22 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("beats too fast to measure here"), "{t}");
+    }
+
+    #[test]
+    fn a_tag_comes_with_its_legend() {
+        let mut r = report(vec![]);
+        r.readings[0].source = ValueSource::TwoPitches;
+        r.readings[0].apart = Some(7.4);
+        let mut lines = Vec::new();
+        report_lines(&r, &mut lines);
+        let t = text(&VerifyPanel {
+            lines,
+            help: String::new(),
+        });
+        assert!(t.contains("(two pitches, 7 c apart)"), "{t}");
+        assert!(t.contains("(two pitches): the string sounds"), "{t}");
+        assert!(!t.contains("(estimated):"), "{t}");
     }
 
     #[test]

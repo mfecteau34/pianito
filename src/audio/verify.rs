@@ -38,6 +38,15 @@ pub const UNSTABLE_SPREAD_CENTS: f64 = 3.5;
 /// Below this MIDI note (C3), partial 1 is too weak to trust its peak: the
 /// model value is used.
 pub const BASS_MIDI: u8 = 48;
+/// How far apart (cents) two peaks of a single string count as the two
+/// pitches of false beats: closer ones aren't parted in half a second;
+/// further ones are another note.
+pub const TWO_PITCHES_CENTS: std::ops::Range<f64> = 3.0..15.0;
+/// The second of two pitches is at least this strong next to the first
+/// (amplitude): weaker, it hardly moves the pitch heard. On the takes kept
+/// from C6 to E7 the second pitches run 0.45 to 0.96; single pitches show
+/// sidelobes and room peaks under 0.4.
+pub const TWO_PITCHES_RATIO: f64 = 0.4;
 /// From this note (C6) up, the note's reading is taken from its first
 /// 20 dB only, in quarter-second slices: it fades within a second or two.
 pub const TREBLE_MIDI: u8 = 84;
@@ -137,6 +146,9 @@ pub struct TakeAnalysis {
     pub beats: Option<Beats>,
     /// Partials found in the long window.
     pub partials: usize,
+    /// From C6 up, a single string sounding two close pitches at once
+    /// (false beats): the two, in cents from the target, lower first.
+    pub two_pitches: Option<(f64, f64)>,
 }
 
 /// How a take's value was read.
@@ -149,6 +161,9 @@ pub enum ValueSource {
     Model,
     /// Partials 2 and up (C3-B4, as the needle reads there).
     Upper,
+    /// Halfway between the two pitches a string with false beats sounds
+    /// (C6 and up).
+    TwoPitches,
 }
 
 impl TakeAnalysis {
@@ -161,8 +176,14 @@ impl TakeAnalysis {
     ///   beat, line up;
     /// - below C3 (partial 1 is weak there): the model;
     /// - on a single string whose partial 1 moves more than
-    ///   [`UNSTABLE_SPREAD_CENTS`] over the note: the model.
+    ///   [`UNSTABLE_SPREAD_CENTS`] over the note: the model;
+    /// - from C6 up, on a single string sounding two pitches: halfway
+    ///   between them (which one is the louder changes from strike to
+    ///   strike).
     pub fn value(&self, midi: u8, single_string: bool) -> Option<(f64, ValueSource)> {
+        if let (true, Some((lo, hi))) = (single_string && midi >= TREBLE_MIDI, self.two_pitches) {
+            return Some((round2((lo + hi) / 2.0), ValueSource::TwoPitches));
+        }
         let model = self.model.map(|s| s.median).or(Some(self.p1_model_cents));
         let target = 440.0 * 2f32.powf((midi as f32 - 69.0) / 12.0);
         if crate::audio::steady::STIFFNESS_RANGE_HZ.contains(&target) {
@@ -359,6 +380,11 @@ impl<'a> Analyzer<'a> {
         } else {
             None
         };
+        let two_pitches = if midi >= TREBLE_MIDI {
+            self.two_pitches(t_on, peak1.unwrap_or(fit_f0 * (1.0 + fit_b).sqrt()), target)
+        } else {
+            None
+        };
         Some(TakeAnalysis {
             onset_s: t_on,
             b: fit_b,
@@ -369,7 +395,43 @@ impl<'a> Analyzer<'a> {
             upper: SeriesStats::of(&upper_pts),
             beats,
             partials: parts.len(),
+            two_pitches,
         })
+    }
+
+    /// Two pitches near partial 1 (`p1` Hz), in cents from `target`, when
+    /// the string sounds both: in half a second from 0.1 s after the strike
+    /// (fine enough to part peaks 3 c apart up there), a second peak at
+    /// [`TWO_PITCHES_RATIO`] as strong as the first, [`TWO_PITCHES_CENTS`]
+    /// from it.
+    fn two_pitches(&mut self, t_on: f64, p1: f64, target: f64) -> Option<(f64, f64)> {
+        let (s, _) = self.clean_spectrum(t_on + 0.1, 0.5);
+        let df = self.df();
+        let bin = |f: f64| ((f / df) as usize).min(s.len() - 2).max(1);
+        let (lo, hi) = (
+            bin(p1 * 2f64.powf(-40.0 / 1200.0)),
+            bin(p1 * 2f64.powf(40.0 / 1200.0)),
+        );
+        let top = (lo..=hi).max_by(|&a, &b| s[a].total_cmp(&s[b]))?;
+        let f_top = top as f64 * df;
+        let (near_lo, near_hi) = (
+            bin(f_top * 2f64.powf(-TWO_PITCHES_CENTS.end / 1200.0)),
+            bin(f_top * 2f64.powf(TWO_PITCHES_CENTS.end / 1200.0)),
+        );
+        let second = (near_lo..=near_hi)
+            .filter(|&i| s[i] > s[i - 1] && s[i] >= s[i + 1] && i != top)
+            .filter(|&i| {
+                TWO_PITCHES_CENTS.contains(&cents(i as f64 * df, f_top).abs())
+                    && s[i] >= TWO_PITCHES_RATIO * s[top]
+            })
+            .max_by(|&a, &b| s[a].total_cmp(&s[b]))?;
+        let (a, b) = (cents(f_top, target), cents(second as f64 * df, target));
+        // Far from the target it's no tuned string's false beats (a take
+        // without the note, a pitch raise): the usual reading stands.
+        if a.abs().max(b.abs()) > 25.0 {
+            return None;
+        }
+        Some((round2(a.min(b)), round2(a.max(b))))
     }
 
     /// Partial 1 slice by slice from the strike until the note fades:
@@ -853,6 +915,35 @@ mod tests {
         let (v, source) = a.value(94, true).unwrap();
         assert_eq!(source, ValueSource::Peak);
         assert!((v - 0.5).abs() < 0.3, "{v}");
+    }
+
+    #[test]
+    fn a_string_sounding_two_pitches_reads_halfway() {
+        // E7 with false beats: -6 c and +2 c, the second 0.7 as strong.
+        let target = 2666.75;
+        let f = |c: f64| target * 2f64.powf(c / 1200.0);
+        let (f1, f2) = (f(-6.0), f(2.0));
+        let take = |second: f64| -> Vec<f32> {
+            (0..(3.0 * SR as f64) as usize)
+                .map(|i| {
+                    let t = i as f64 / SR as f64 - 0.5;
+                    if t < 0.0 {
+                        return 0.0;
+                    }
+                    let w = std::f64::consts::TAU * t;
+                    (0.3 * ((w * f1).sin() + second * (w * f2).sin()) * (-t / 0.3).exp()) as f32
+                })
+                .collect()
+        };
+        let a = analyze_take(&take(0.7), SR, 100, target, None).unwrap();
+        let (v, source) = a.value(100, true).unwrap();
+        assert_eq!(source, ValueSource::TwoPitches);
+        assert!((v + 2.0).abs() < 0.5, "{v}");
+        // A faint second pitch is not two pitches; nor is the unison.
+        let a = analyze_take(&take(0.1), SR, 100, target, None).unwrap();
+        assert_ne!(a.value(100, true).unwrap().1, ValueSource::TwoPitches);
+        let a = analyze_take(&take(0.7), SR, 100, target, None).unwrap();
+        assert_ne!(a.value(100, false).unwrap().1, ValueSource::TwoPitches);
     }
 
     #[test]

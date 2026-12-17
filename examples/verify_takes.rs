@@ -72,6 +72,7 @@ fn report(args: &[String]) {
                     pianito::audio::verify::ValueSource::Peak => "",
                     pianito::audio::verify::ValueSource::Model => "m",
                     pianito::audio::verify::ValueSource::Upper => "u",
+                    pianito::audio::verify::ValueSource::TwoPitches => "d",
                 }
             )
         })
