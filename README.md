@@ -388,7 +388,8 @@ takes, shown step by step in its place:
    asked), struck once, firmly, left to ring. The take lasts 1 s more than
    its length, to reach the key. The room before the first take's strike,
    if quiet (30 dB under the strike), is subtracted from every analysis so
-   a hum's peaks don't pose as partials.
+   a hum's peaks don't pose as partials: on the first take, wait about half
+   a second after `Space` before striking (the screen says so).
 2. The same for each other string (move the mutes as asked), then the
    unison with every mute removed. A take lasts 2 s from C6 up (the note
    fades within a second or two there), 5 s (C5-B5) to 10 s (below C2), a

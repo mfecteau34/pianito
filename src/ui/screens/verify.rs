@@ -37,6 +37,12 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                 "[Space] starts a {:.0} s take: then strike once, firmly, and let it ring.",
                 secs
             )));
+            if current.is_some_and(|(_, i, _)| i == 1) {
+                lines.push(Line::from(Span::styled(
+                    "First take: wait about half a second after [Space] before striking, so the room is heard alone.",
+                    Theme::muted(),
+                )));
+            }
             format!(
                 "[Space] Record  {}[B] Previous take  [S] Skip verifying  [Esc] Back to tuning",
                 tune
@@ -312,6 +318,7 @@ mod tests {
         assert!(t.contains("Verify B5 · take 1 of 4"), "{t}");
         assert!(t.contains("Left string alone: mute the others."), "{t}");
         assert!(p.help.contains("[Space] Record"), "{}", p.help);
+        assert!(t.contains("wait about half a second after [Space]"), "{t}");
     }
 
     #[test]
