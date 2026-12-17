@@ -53,3 +53,13 @@ hound = "3.5"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+# The tests analyse whole takes (FFTs of 2^20 points): unoptimized, they
+# run tens of times slower than the real thing. Optimize the dependencies
+# everywhere, and pianito itself in tests; overflow checks and debug
+# assertions stay on.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 2

@@ -119,7 +119,14 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         };
         let advice = report.advice.iter().find(|a| a.string == r.string);
         let (comment, style) = match advice.map(|a| a.reason) {
-            Some(Reason::OffTarget) => ("outside the tolerance".to_string(), Theme::out_of_tune()),
+            Some(Reason::OffTarget) => (
+                format!(
+                    "{:.1} c {} the target",
+                    r.cents.abs(),
+                    if r.cents < 0.0 { "below" } else { "above" }
+                ),
+                Theme::out_of_tune(),
+            ),
             Some(Reason::AwayFromOthers) => {
                 let d = r.cents - others(r.string).unwrap_or(0.0);
                 (
@@ -189,10 +196,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             "the note".to_string()
         };
         lines.push(Line::from(Span::styled(
-            format!(
-                "Touch up the {}: bring it to about {:+.1} c on the needle, finishing upward.",
-                which, a.aim
-            ),
+            format!("Touch up the {}: {}.", which, bring(a.now, a.aim)),
             Theme::warning().add_modifier(Modifier::BOLD),
         )));
     }
@@ -222,6 +226,22 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
     }
 }
 
+/// Where to bring a string read at `now` (cents), and which way: down
+/// means going a little below `aim` and back up, so the pin sets rising.
+fn bring(now: f64, aim: f64) -> String {
+    if aim < now {
+        format!(
+            "bring it down to about {:+.1} c on the needle: go a little below, then back up to it",
+            aim
+        )
+    } else {
+        format!(
+            "bring it up to about {:+.1} c on the needle, finishing upward",
+            aim
+        )
+    }
+}
+
 /// The touch-up line for string `n` of a note of `strings` strings: where
 /// to bring it, from `report` if there is one.
 pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
@@ -235,8 +255,9 @@ pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
     };
     match report.and_then(|r| r.advice.iter().find(|a| a.string == n)) {
         Some(a) => format!(
-            "Touch-up: {}, bring it to about {:+.1} c, then [Space] verifies again",
-            which, a.aim
+            "Touch-up: {}, {}, then [Space] verifies again",
+            which,
+            bring(a.now, a.aim)
         ),
         None => format!("Touch-up: {}, then [Space] verifies again", which),
     }
@@ -312,7 +333,7 @@ mod tests {
         assert!(t.contains("2 center"), "{t}");
         assert!(t.contains("1.4 c below the others"), "{t}");
         assert!(
-            t.contains("Touch up the center string (2): bring it to about +0.5 c"),
+            t.contains("Touch up the center string (2): bring it up to about +0.5 c"),
             "{t}"
         );
         assert!(t.contains("beats too fast to measure here"), "{t}");
@@ -327,5 +348,25 @@ mod tests {
             help: String::new(),
         });
         assert!(t.contains("In tune: [Enter] to go on."), "{t}");
+    }
+
+    #[test]
+    fn a_string_above_the_target_is_said_to_go_down() {
+        let mut r = report(vec![Advice {
+            string: 2,
+            now: 2.1,
+            aim: 0.5,
+            reason: Reason::OffTarget,
+        }]);
+        r.readings[1].cents = 2.1;
+        let mut lines = Vec::new();
+        report_lines(&r, &mut lines);
+        let t = text(&VerifyPanel {
+            lines,
+            help: String::new(),
+        });
+        assert!(t.contains("2.1 c above the target"), "{t}");
+        assert!(t.contains("bring it down to about +0.5 c"), "{t}");
+        assert!(touch_up_hint(3, Some(&r), 2).contains("bring it down to about +0.5 c"));
     }
 }

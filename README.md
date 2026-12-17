@@ -416,11 +416,11 @@ The report takes the meter's place:
    3 right      +0.8 c   ok
    unison       +0.7 c   beats too fast to measure here
 
- Touch up the center string (2): bring it to about +0.5 c on the needle.
+ Touch up the center string (2): bring it up to about +0.5 c on the needle, finishing upward.
 ```
 
-A string is sent back when it is outside the tolerance or more than 1 c
-from the others (it's the gap between strings that makes a unison beat).
+A string is sent back when it is outside the tolerance (the report says
+how far above or below the target) or more than 1 c from the others (it's the gap between strings that makes a unison beat).
 The strings inside the tolerance are grouped, and the largest group sets
 the level the others go to, so the fewest strings move; when most strings
 are off, everything goes to +0.5 c (strings settle down after tuning).

@@ -4428,7 +4428,7 @@ mod tests {
             .map(str::to_string)
             .unwrap_or_default();
         assert!(hint.contains("Touch-up: the right string alone"), "{hint}");
-        assert!(hint.contains("bring it to about"), "{hint}");
+        assert!(hint.contains("bring it "), "{hint}");
     }
 
     #[test]
