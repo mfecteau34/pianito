@@ -38,6 +38,9 @@ pub const UNSTABLE_SPREAD_CENTS: f64 = 3.5;
 /// Below this MIDI note (C3), partial 1 is too weak to trust its peak: the
 /// model value is used.
 pub const BASS_MIDI: u8 = 48;
+/// From this note (C6) up, the note's reading is taken from its first
+/// 20 dB only, in quarter-second slices: it fades within a second or two.
+pub const TREBLE_MIDI: u8 = 84;
 
 fn cents(f: f64, target: f64) -> f64 {
     1200.0 * (f / target).log2()
@@ -380,14 +383,27 @@ impl<'a> Analyzer<'a> {
         nmax: usize,
         midi: u8,
     ) -> Vec<(f64, f64, Option<f64>, Option<f64>)> {
-        let secs = if midi < 48 { 1.0 } else { 0.5 };
-        let hop = 0.5;
+        // From C6 up the note sounds for about a second: shorter slices
+        // see it, and only its first 20 dB count. Later on what's left is
+        // the aftersound, a slower mode a few cents off, then the room.
+        let treble = midi >= TREBLE_MIDI;
+        let secs: f64 = if midi < 48 {
+            1.0
+        } else if treble {
+            0.25
+        } else {
+            0.5
+        };
+        let hop = secs.min(0.5);
+        let floor = if treble { 0.1 } else { 0.01 };
         let df = self.df();
         let dur = self.x.len() as f64 / self.sr;
         let mut out = Vec::new();
         let mut reference: Option<f64> = None;
         let mut a1: Option<f64> = None;
-        let mut t = 0.0;
+        // The strike's first instants (hammer, modes settling) mislead
+        // the short treble slices.
+        let mut t = if treble { 0.1 } else { 0.0 };
         while t_on + t + secs <= dur {
             let a = ((t_on + t) * self.sr) as usize;
             let e = (((t_on + t + secs) * self.sr) as usize).min(self.x.len());
@@ -395,8 +411,8 @@ impl<'a> Analyzer<'a> {
             let level =
                 (seg.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / seg.len() as f64).sqrt();
             let r = *reference.get_or_insert(level);
-            if level < r * 0.01 {
-                break; // 40 dB below the first slice
+            if level < r * floor {
+                break; // 40 dB (20 dB from C6) below the first slice
             }
             let (s, sn) = self.clean_spectrum(t_on + t, secs);
             let (g, gb, parts) = refit(&s, df, f0, b, nmax, 25.0);
@@ -811,6 +827,32 @@ mod tests {
         let (v, source) = a.value(77, true).unwrap();
         assert_eq!(source, ValueSource::Peak);
         assert!(v.abs() < 0.1, "{v}");
+    }
+
+    #[test]
+    fn the_treble_is_read_before_its_aftersound() {
+        // A#6 at +0.5 c, fading within a second, then a weak slow mode at
+        // -5 c that outlasts it.
+        let target = 1876.7;
+        let (f1, f2) = (
+            target * 2f64.powf(0.5 / 1200.0),
+            target * 2f64.powf(-5.0 / 1200.0),
+        );
+        let x: Vec<f32> = (0..(3.0 * SR as f64) as usize)
+            .map(|i| {
+                let t = i as f64 / SR as f64 - 0.5;
+                if t < 0.0 {
+                    return 0.0;
+                }
+                let w = std::f64::consts::TAU * t;
+                (0.3 * (w * f1).sin() * (-t / 0.15).exp()
+                    + 0.003 * (w * f2).sin() * (-t / 2.0).exp()) as f32
+            })
+            .collect();
+        let a = analyze_take(&x, SR, 94, target, None).unwrap();
+        let (v, source) = a.value(94, true).unwrap();
+        assert_eq!(source, ValueSource::Peak);
+        assert!((v - 0.5).abs() < 0.3, "{v}");
     }
 
     #[test]

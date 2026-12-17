@@ -390,8 +390,12 @@ takes, shown step by step in its place:
    if quiet, is subtracted from every analysis so a hum's peaks don't pose
    as partials.
 2. The same for each other string (move the mutes as asked), then the
-   unison with every mute removed. A take lasts 5 s (C5 and up) to 10 s
-   (below C2), a unison 8 to 20 s: its slow beats must pass several times.
+   unison with every mute removed. A take lasts 2 s from C6 up (the note
+   fades within a second or two there), 5 s (C5-B5) to 10 s (below C2), a
+   unison 2 s (C6 up), 8 to 20 s: its slow beats must pass several times.
+   From C6 up only the note's first 20 dB are read, past the strike's
+   first 0.1 s: after that, what's left is the aftersound, a slower mode a
+   few cents off, then the room.
    `B` goes back a take.
 3. Each take is checked: a strike, not clipped, the right key. Otherwise
    pianito says so: `Space` records it again, `G` keeps it anyway.

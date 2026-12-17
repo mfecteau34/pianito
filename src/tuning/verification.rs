@@ -41,8 +41,9 @@ pub const BEATS_MAX_MIDI: u8 = 81;
 pub const BASS_MIDI: u8 = 48;
 
 /// (lowest MIDI, (string, unison) seconds per take), treble first.
-const DURATIONS: [(u8, (f32, f32)); 5] = [
-    (72, (5.0, 8.0)),  // C5 and up
+const DURATIONS: [(u8, (f32, f32)); 6] = [
+    (84, (2.0, 2.0)),  // C6 and up: the note fades within a second or two
+    (72, (5.0, 8.0)),  // C5-B5
     (60, (7.0, 10.0)), // C4-B4
     (48, (7.0, 14.0)), // C3-B3
     (36, (8.0, 20.0)), // C2-B2
@@ -181,8 +182,11 @@ pub fn check_take(x: &[f32], sample_rate: u32, midi: u8) -> Vec<TakeProblem> {
     if strike < 0.05 {
         problems.push(TakeProblem::StrikeTooEarly);
     }
-    // At least 3 s of sound after the strike (4 s on long takes).
-    let needed = 3.0f64.max(4.0f64.min(len - 2.0));
+    // At least 3 s of sound after the strike (4 s on long takes), or the
+    // take's length less half a second on the short treble takes.
+    let needed = 3.0f64
+        .max(4.0f64.min(len - 2.0))
+        .min(durations(midi).0 as f64 - 0.5);
     if len - strike < needed {
         problems.push(TakeProblem::StrikeTooLate);
     }
@@ -825,6 +829,7 @@ mod tests {
     fn durations_follow_the_register() {
         assert_eq!(durations(64), (7.0, 10.0));
         assert_eq!(durations(83), (5.0, 8.0));
+        assert_eq!(durations(94), (2.0, 2.0));
         assert_eq!(durations(50), (7.0, 14.0));
         assert_eq!(durations(30), (10.0, 20.0));
         assert_eq!(
