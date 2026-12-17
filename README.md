@@ -429,7 +429,9 @@ whole report; `1`-`3` goes straight to that string alone (the others are
 not tuned again; the needle aims at the note's target, as the advice), and
 its `Space` verifies the whole note again; `B` records the unison again
 alone (a take gone wrong: a mute left in), keeping the strings' takes;
-`V` verifies again from the start; `Esc` returns to the needle (`Space`
+`V` verifies again from the start. `1`-`3` work at any point of a
+verification, not only on the report: picked before a new report, the
+string gets the last report's advice; `Esc` returns to the needle (`Space`
 verifies again); `S` (before the takes) skips verifying this note. Not in
 a pitch raise, which aims above on purpose.
 

@@ -23,6 +23,11 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
             lines.push(Line::from(take.instruction(v.strings)));
         }
     };
+    let tune = if v.strings > 1 {
+        format!("[1-{}] Tune that string  ", v.strings)
+    } else {
+        "[1] Tune it  ".to_string()
+    };
     let help = match v.phase() {
         Phase::Ready => {
             take_line(&mut lines);
@@ -32,8 +37,10 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                 "[Space] starts a {:.0} s take: then strike once, firmly, and let it ring.",
                 secs
             )));
-            "[Space] Record  [B] Previous take  [S] Skip verifying  [Esc] Back to tuning"
-                .to_string()
+            format!(
+                "[Space] Record  {}[B] Previous take  [S] Skip verifying  [Esc] Back to tuning",
+                tune
+            )
         }
         Phase::Recording => {
             take_line(&mut lines);
@@ -42,7 +49,7 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                 format!("Strike!  Let it ring...  {:.1} s", v.seconds_left(recorder)),
                 Theme::in_tune().add_modifier(Modifier::BOLD),
             )));
-            "[R] Restart this take  [Esc] Back to tuning".to_string()
+            format!("{}[R] Restart this take  [Esc] Back to tuning", tune)
         }
         Phase::Problem(problems) => {
             take_line(&mut lines);
@@ -53,14 +60,13 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                     Theme::warning(),
                 )));
             }
-            "[Space] Record it again  [G] Keep it anyway  [B] Previous take  [Esc] Back to tuning"
-                .to_string()
+            format!("[Space] Record it again  {}[G] Keep it anyway  [B] Previous take  [Esc] Back to tuning", tune)
         }
         Phase::Analyzing => {
             lines.push(title(format!("Verify {}", v.note)));
             lines.push(Line::from(""));
             lines.push(Line::from("Analysing the takes..."));
-            "[Esc] Back to tuning".to_string()
+            format!("{}[Esc] Back to tuning", tune)
         }
         Phase::Failed(e) => {
             lines.push(title(format!("Verify {}", v.note)));
@@ -69,7 +75,10 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                 format!("! The analysis failed: {}", e),
                 Theme::warning(),
             )));
-            "[V] Verify again  [S] Skip verifying  [Esc] Back to tuning".to_string()
+            format!(
+                "{}[V] Verify again  [S] Skip verifying  [Esc] Back to tuning",
+                tune
+            )
         }
         Phase::Done(report) => {
             report_lines(report, &mut lines);
@@ -213,17 +222,18 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
     }
 }
 
-/// The touch-up line for string `n`: where to bring it, from the report.
-pub fn touch_up_hint(report: &Report, n: u8) -> String {
-    let which = if report.strings > 1 {
+/// The touch-up line for string `n` of a note of `strings` strings: where
+/// to bring it, from `report` if there is one.
+pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
+    let which = if strings > 1 {
         format!(
             "the {} string alone (mute the others)",
-            string_name(n, report.strings)
+            string_name(n, strings)
         )
     } else {
         "the note".to_string()
     };
-    match report.advice.iter().find(|a| a.string == n) {
+    match report.and_then(|r| r.advice.iter().find(|a| a.string == n)) {
         Some(a) => format!(
             "Touch-up: {}, bring it to about {:+.1} c, then [Space] verifies again",
             which, a.aim

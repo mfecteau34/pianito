@@ -129,6 +129,9 @@ pub struct App {
     verify_needle: f32,
     /// A string sent back by the report: Space verifies again right away.
     touch_up_pending: bool,
+    /// The last verification report of the note being touched up, for
+    /// the advice when a string is picked before the next report.
+    touch_up_report: Option<Report>,
     /// Where kept recordings go (tests set one; else the data folder's
     /// `recordings`).
     recordings_root: Option<std::path::PathBuf>,
@@ -265,6 +268,7 @@ impl App {
             verification: None,
             verify_needle: 0.0,
             touch_up_pending: false,
+            touch_up_report: None,
             recordings_root: None,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
@@ -1826,17 +1830,24 @@ impl App {
                 let cents = self.verify_needle;
                 self.record_note(cents, report);
             }
-            (At::Done, _, Some(d @ '1'..='3')) => {
+            // 1-3, at any point: straight to that string alone. Its Space
+            // verifies the whole note again.
+            (_, _, Some(d @ '1'..='3')) => {
                 let n = d as u8 - b'0';
-                let Some(report) = v.report().cloned() else {
-                    return;
-                };
-                if n > report.strings.max(1) {
+                let strings = v.strings;
+                if n > strings.max(1) {
                     return;
                 }
+                // The advice: this report's, or the last one of this note
+                // (a verification started again after another touch-up).
+                if let Some(report) = v.report().cloned() {
+                    self.touch_up_report = Some(report);
+                }
+                let note = v.note.clone();
+                self.recorder.stop();
                 self.verification = None;
                 if let Some(tuning) = &mut self.tuning {
-                    if report.strings > 1 {
+                    if strings > 1 {
                         tuning.go_to_string(n);
                     }
                     tuning.set_panel(None);
@@ -1846,9 +1857,10 @@ impl App {
                 if let Some(flow) = &mut self.flow {
                     flow.rearm_beep_latch();
                 }
+                let report = self.touch_up_report.as_ref().filter(|r| r.note == note);
                 self.status.upsert(
                     StatusId::TouchUp,
-                    crate::ui::screens::verify::touch_up_hint(&report, n),
+                    crate::ui::screens::verify::touch_up_hint(strings, report, n),
                     Severity::Info,
                     None,
                     now,
@@ -3242,6 +3254,7 @@ impl App {
             self.recorder.stop();
         }
         self.touch_up_pending = false;
+        self.touch_up_report = None;
         self.status.clear(StatusId::TouchUp);
     }
 
@@ -4364,6 +4377,58 @@ mod tests {
         let saved = saved.expect("skipping records the needle's value");
         assert!((saved.final_cents - 0.4).abs() < 0.05);
         assert!(saved.verification.is_none());
+    }
+
+    #[test]
+    fn test_any_string_can_be_picked_at_any_point_of_a_verification() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        app.verify = true;
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        while app.tuning.as_ref().unwrap().note_name() != "G3" {
+            app.skip_note();
+        }
+        let note = app.current_target_freq().unwrap();
+        for _ in 0..3 {
+            app.confirm_note();
+        }
+        app.update_pitch(note, 0.9);
+        app.confirm_note();
+        // Strings 1 and 3 both off.
+        record_takes(&mut app, &[-4.0, 0.0, 4.0]);
+        let report = app
+            .verification
+            .as_ref()
+            .unwrap()
+            .report()
+            .cloned()
+            .unwrap();
+        assert_eq!(report.advice.len(), 2, "{report:?}");
+        // 1: touched up, then Space starts verifying again...
+        app.handle_key(KeyCode::Char('1'));
+        app.update_pitch(note, 0.9);
+        app.handle_key(KeyCode::Char(' '));
+        assert!(app.verification.is_some());
+        app.tick(Instant::now());
+        let text = screen_text(&app, 140, 40);
+        assert!(text.contains("[1-3] Tune that string"), "{text}");
+        // ...and 3 goes straight to the right string, before any take,
+        // with the last report's advice.
+        app.handle_key(KeyCode::Char('3'));
+        assert!(app.verification.is_none());
+        assert_eq!(
+            app.tuning.as_ref().unwrap().tuning_step(),
+            Some(crate::ui::components::instructions::TuningStep::TuneRight)
+        );
+        let hint = app
+            .status
+            .text_for(StatusId::TouchUp)
+            .map(str::to_string)
+            .unwrap_or_default();
+        assert!(hint.contains("Touch-up: the right string alone"), "{hint}");
+        assert!(hint.contains("bring it to about"), "{hint}");
     }
 
     #[test]
