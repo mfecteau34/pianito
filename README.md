@@ -387,8 +387,8 @@ takes, shown step by step in its place:
 1. `Space`, then strike: the left string alone (mute the others as
    asked), struck once, firmly, left to ring. The take lasts 1 s more than
    its length, to reach the key. The room before the first take's strike,
-   if quiet, is subtracted from every analysis so a hum's peaks don't pose
-   as partials.
+   if quiet (30 dB under the strike), is subtracted from every analysis so
+   a hum's peaks don't pose as partials.
 2. The same for each other string (move the mutes as asked), then the
    unison with every mute removed. A take lasts 2 s from C6 up (the note
    fades within a second or two there), 5 s (C5-B5) to 10 s (below C2), a
@@ -397,7 +397,9 @@ takes, shown step by step in its place:
    first 0.1 s: after that, what's left is the aftersound, a slower mode a
    few cents off, then the room.
    `B` goes back a take.
-3. Each take is checked: a strike, not clipped, the right key. Otherwise
+3. Each take is checked: a strike standing at least 30 dB over the room
+   before it (relative, so the input level doesn't matter: only clipping
+   does), not clipped, the right key. Otherwise
    pianito says so: `Space` records it again, `G` keeps it anyway.
 
 The takes are then analysed (a second or two). Each is searched for its

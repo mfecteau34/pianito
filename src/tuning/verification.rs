@@ -131,7 +131,8 @@ fn capitalize(s: &str) -> String {
 /// Something wrong with a take.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TakeProblem {
-    /// Barely any sound (peak dBFS): no strike?
+    /// The strike stands only this many dB over the room: no strike, or
+    /// the wrong microphone? (Relative, so the input level doesn't matter.)
     TooQuiet(f32),
     /// Clipped (peak dBFS): strike softer, or lower the input gain.
     Clipped(f32),
@@ -149,7 +150,10 @@ impl TakeProblem {
     /// One line for the screen.
     pub fn describe(&self) -> String {
         match self {
-            Self::TooQuiet(db) => format!("Very quiet ({:.0} dBFS): was the note struck?", db),
+            Self::TooQuiet(db) => format!(
+                "Barely over the room ({:.0} dB): was the note struck, on the right microphone?",
+                db
+            ),
             Self::Clipped(db) => format!(
                 "Clipped ({:.1} dBFS): strike softer or lower the input gain.",
                 db
@@ -170,15 +174,18 @@ pub fn check_take(x: &[f32], sample_rate: u32, midi: u8) -> Vec<TakeProblem> {
         return vec![TakeProblem::NoAudio];
     }
     let peak = peak_dbfs(x);
+    let sr = sample_rate as f64;
+    let len = x.len() as f64 / sr;
+    let at = onset(x, sample_rate);
+    let strike = at as f64 / sr;
+    let over = over_room_db(x, sample_rate, at);
+    if over < MIN_OVER_ROOM_DB {
+        return vec![TakeProblem::TooQuiet(over)];
+    }
     let mut problems = Vec::new();
     if peak >= -0.5 {
         problems.push(TakeProblem::Clipped(peak));
-    } else if peak < -30.0 {
-        return vec![TakeProblem::TooQuiet(peak)];
     }
-    let sr = sample_rate as f64;
-    let len = x.len() as f64 / sr;
-    let strike = onset(x, sample_rate) as f64 / sr;
     if strike < 0.05 {
         problems.push(TakeProblem::StrikeTooEarly);
     }
@@ -196,6 +203,44 @@ pub fn check_take(x: &[f32], sample_rate: u32, midi: u8) -> Vec<TakeProblem> {
         }
     }
     problems
+}
+
+/// A strike must stand this many dB over the room. Measured against the
+/// room, not full scale, so any input level does: the takes kept from
+/// B5 to C#7 stand 40 to 55 dB over it.
+pub const MIN_OVER_ROOM_DB: f32 = 30.0;
+
+/// How far the take's peak stands over the room (dB): the room is the
+/// median level of the 50 ms blocks before the strike (`at`, in samples),
+/// or the quietest tenth of the take's blocks when the strike came too soon
+/// to leave 0.1 s of room before it.
+fn over_room_db(x: &[f32], sample_rate: u32, at: usize) -> f32 {
+    let b = ((sample_rate as usize) / 20).max(1);
+    let rms =
+        |c: &[f32]| (c.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / c.len() as f64).sqrt();
+    let before = at.saturating_sub(b);
+    let mut blocks: Vec<f64> = if before >= 2 * b {
+        x[..before].chunks_exact(b).map(rms).collect()
+    } else {
+        x.chunks_exact(b).map(rms).collect()
+    };
+    if blocks.is_empty() {
+        return 0.0;
+    }
+    blocks.sort_by(f64::total_cmp);
+    let room = if before >= 2 * b {
+        blocks[blocks.len() / 2]
+    } else {
+        blocks[blocks.len() / 10]
+    };
+    let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+    if peak <= 0.0 {
+        return 0.0;
+    }
+    if room <= 0.0 {
+        return f32::INFINITY;
+    }
+    (20.0 * (peak / room).log10()) as f32
 }
 
 /// Where the note heard sits, in cents from `midi` in equal temperament:
@@ -659,11 +704,14 @@ impl Verification {
                 if recorder.len() >= self.samples(secs) {
                     let x = recorder.stop();
                     if self.silence.is_empty() {
-                        // The room before the first strike, if quiet.
+                        // The room before the first strike, if quiet: 30 dB
+                        // under the strike, whatever the input level.
                         let quiet_end =
                             onset(&x, self.sample_rate).saturating_sub(self.samples(0.05));
                         let room = &x[..quiet_end.min(x.len())];
-                        if room.len() >= self.samples(0.3) && peak_dbfs(room) <= -30.0 {
+                        if room.len() >= self.samples(0.3)
+                            && peak_dbfs(room) <= peak_dbfs(&x) - MIN_OVER_ROOM_DB
+                        {
                             self.silence = room.to_vec();
                         }
                     }
@@ -920,6 +968,33 @@ mod tests {
             p.iter().any(|p| matches!(p, TakeProblem::Clipped(_))),
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn a_quiet_input_passes_when_the_strike_stands_over_the_room() {
+        // The same take at -40 dBFS: a quiet microphone, not a missing
+        // strike. And a strike barely over a loud room fails at any level.
+        let take = |gain: f32, room: f32| -> Vec<f32> {
+            (0..SR as usize * 4)
+                .map(|i| {
+                    let t = i as f32 / SR as f32;
+                    let hiss = room * (((i * 7919) % 1000) as f32 / 500.0 - 1.0);
+                    let note = if t < 1.0 {
+                        0.0
+                    } else {
+                        (std::f32::consts::TAU * 261.6 * t).sin() * (-(t - 1.0) / 2.0).exp()
+                    };
+                    gain * (note + hiss)
+                })
+                .collect()
+        };
+        let quiet = check_take(&take(0.01, 0.001), SR, 60);
+        assert!(
+            !quiet.iter().any(|p| matches!(p, TakeProblem::TooQuiet(_))),
+            "{quiet:?}"
+        );
+        let noisy = check_take(&take(0.5, 0.1), SR, 60);
+        assert!(matches!(noisy[0], TakeProblem::TooQuiet(_)), "{noisy:?}");
     }
 
     #[test]
