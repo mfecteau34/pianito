@@ -200,8 +200,8 @@ Flags:
   hard to hear, most of all with a fan or other machine running; the needle
   reads a single string to about a cent. The note is saved against its own
   target. Saved in the tuning file; also in its Options form ("Unisons").
-- `--verify` checks each note once tuned: every string, then the unison, is
-  recorded for a few seconds and analysed with more time than the needle
+- `--verify` checks each note once tuned: every string, then the unison
+  (up to A5), is recorded for a few seconds and analysed with more time than the needle
   has (see [Verify note](#verify-note)); a report says which string to
   touch up. `--no-verify` turns it off. Saved in the tuning file; also in
   its Options form ("Verify note"), and it can be turned on or off during
@@ -390,17 +390,20 @@ takes, shown step by step in its place:
    if quiet (30 dB under the strike), is subtracted from every analysis so
    a hum's peaks don't pose as partials: on the first take, wait about half
    a second after `Space` before striking (the screen says so).
-2. The same for each other string (move the mutes as asked), then the
-   unison with every mute removed. A take lasts 2 s from C6 up (the note
-   fades within a second or two there), 5 s (C5-B5) to 10 s (below C2), a
-   unison 2 s (C6 up), 8 to 20 s: its slow beats must pass several times.
+2. The same for each other string (move the mutes as asked), then, up to
+   A5, the unison with every mute removed. Above A5 its beats are too fast
+   to measure, so it is not recorded: the strings' mean gives the note's
+   value. A take lasts 2 s from C6 up (the note fades within a second or
+   two there), 5 s (C5-B5) to 10 s (below C2), a unison 8 to 20 s: its
+   slow beats must pass several times.
    From C6 up only the note's first 20 dB are read, past the strike's
    first 0.1 s: after that, what's left is the aftersound, a slower mode a
    few cents off, then the room.
    `B` goes back a take.
 3. Each take is checked: a strike standing at least 30 dB over the room
    before it (relative, so the input level doesn't matter: only clipping
-   does), not clipped, the right key. Otherwise
+   does), not clipped, the right key (from C6 up, judged by partial 1
+   alone: the upper partials are near the noise there). Otherwise
    pianito says so: `Space` records it again, `G` keeps it anyway.
 
 The takes are then analysed (a second or two). Each is searched for its
@@ -421,7 +424,6 @@ The report takes the meter's place:
    1 left       +0.2 c   ok
    2 center     -0.9 c   1.4 c below the others
    3 right      +0.8 c   ok
-   unison       +0.7 c   beats too fast to measure here
 
  Touch up the center string (2): bring it up to about +0.5 c on the needle, finishing upward.
 ```
@@ -441,11 +443,13 @@ the gap between strings that makes a unison beat).
 The strings inside the tolerance are grouped, and the largest group sets
 the level the others go to, so the fewest strings move; when most strings
 are off, everything goes to +0.5 c (strings settle down after tuning).
-`Enter` records the note with the verified value (the unison's) and the
+`Enter` records the note with the verified value (the unison's, or the
+strings' mean above A5) and the
 whole report; `1`-`3` goes straight to that string alone (the others are
 not tuned again; the needle aims at the note's target, as the advice), and
 its `Space` verifies the whole note again; `B` records the unison again
-alone (a take gone wrong: a mute left in), keeping the strings' takes;
+alone (a take gone wrong: a mute left in), keeping the strings' takes
+(above A5, the last string's take);
 `V` verifies again from the start. `1`-`3` work at any point of a
 verification, not only on the report: picked before a new report, the
 string gets the last report's advice; `Esc` returns to the needle (`Space`

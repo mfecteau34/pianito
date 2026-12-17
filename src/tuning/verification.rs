@@ -69,11 +69,12 @@ pub enum Take {
 }
 
 impl Take {
-    /// The takes of a note with `strings` strings: each string, then the
-    /// unison (not for a single string).
-    pub fn plan(strings: u8) -> Vec<Take> {
+    /// The takes of `midi` with `strings` strings: each string, then the
+    /// unison (not for a single string, nor above A5, where its beats are
+    /// too fast to measure and the strings' mean gives its value).
+    pub fn plan(strings: u8, midi: u8) -> Vec<Take> {
         let mut plan: Vec<Take> = (1..=strings.max(1)).map(Take::String).collect();
-        if strings > 1 {
+        if strings > 1 && midi <= BEATS_MAX_MIDI {
             plan.push(Take::Unison);
         }
         plan
@@ -264,11 +265,20 @@ fn heard_offset(x: &[f32], sample_rate: u32, midi: u8, strike: f64) -> Option<i3
     let s: Vec<f64> = buf[..n / 2].iter().map(|c| c.norm()).collect();
     let df = sr / n as f64;
     let f0 = 440.0 * 2f64.powf((midi as f64 - 69.0) / 12.0);
+    // From C6 up, partial 1 alone: it dominates there, and the upper
+    // partials are near the noise. Summing them let a candidate whose
+    // partial 6 passed the Nyquist limit (G7 at 44.1 kHz: +280 c) count one
+    // weak partial less and win.
+    let partials = if midi >= crate::audio::verify::TREBLE_MIDI {
+        1
+    } else {
+        6
+    };
     let mut best = (f64::NEG_INFINITY, 0);
     for c in (-300..=300).step_by(10) {
         let f = f0 * 2f64.powf(c as f64 / 1200.0);
         let mut score = 0.0;
-        for h in 1..=6 {
+        for h in 1..=partials {
             let fh = h as f64 * f;
             if fh >= sr / 2.0 - 50.0 {
                 break;
@@ -656,7 +666,7 @@ impl Verification {
             strings,
             tolerance,
             sample_rate,
-            plan: Take::plan(strings),
+            plan: Take::plan(strings, midi),
             step: 0,
             silence: Vec::new(),
             takes: Vec::new(),
@@ -807,7 +817,7 @@ impl Verification {
     }
 
     /// Go back to the previous take (`B`); on the report, record the last
-    /// take (the unison) again, keeping the others.
+    /// take (the unison, or the last string above A5) again, keeping the others.
     pub fn back(&mut self, recorder: &Recorder) {
         recorder.stop();
         self.pending.clear();
@@ -898,7 +908,7 @@ mod tests {
         assert_eq!(durations(50), (7.0, 14.0));
         assert_eq!(durations(30), (10.0, 20.0));
         assert_eq!(
-            Take::plan(3),
+            Take::plan(3, 60),
             vec![
                 Take::String(1),
                 Take::String(2),
@@ -906,7 +916,11 @@ mod tests {
                 Take::Unison
             ]
         );
-        assert_eq!(Take::plan(1), vec![Take::String(1)]);
+        assert_eq!(Take::plan(1, 60), vec![Take::String(1)]);
+        assert_eq!(
+            Take::plan(3, 103),
+            vec![Take::String(1), Take::String(2), Take::String(3)]
+        );
         assert_eq!(Take::String(2).file_name("C#4"), "C#4_string2.wav");
     }
 
@@ -1033,6 +1047,29 @@ mod tests {
         assert!(
             p.iter()
                 .any(|p| matches!(p, TakeProblem::WrongNote(c) if *c > 150)),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_treble_note_is_not_taken_for_the_wrong_key() {
+        // G7 at 44.1 kHz: partial 1 over a faint hiss. Partial 6 of a note
+        // 280 c higher passes the Nyquist limit; it must not win for that.
+        let sr = 44_100u32;
+        let mut x = vec![0.0f32; sr as usize * 3];
+        for (i, v) in x.iter_mut().enumerate() {
+            let hiss = 0.003 * (((i * 7919) % 1000) as f32 / 500.0 - 1.0);
+            let t = i as f32 / sr as f32 - 0.5;
+            let note = if t < 0.0 {
+                0.0
+            } else {
+                0.3 * (std::f32::consts::TAU * 3180.0 * t).sin() * (-t * 2.0).exp()
+            };
+            *v = note + hiss;
+        }
+        let p = check_take(&x, sr, 103);
+        assert!(
+            !p.iter().any(|p| matches!(p, TakeProblem::WrongNote(_))),
             "{p:?}"
         );
     }

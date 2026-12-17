@@ -46,7 +46,7 @@ fn report(args: &[String]) {
     };
     let silence = find(&[format!("{}_silence.wav", note)]).map(|(x, _)| x);
     let mut analyses = Vec::new();
-    for take in Take::plan(strings) {
+    for take in Take::plan(strings, midi) {
         let names = match take {
             Take::String(n) => vec![take.file_name(note), format!("{}_corde{}.wav", note, n)],
             Take::Unison => vec![take.file_name(note), format!("{}_unisson.wav", note)],

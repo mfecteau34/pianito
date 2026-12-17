@@ -93,8 +93,9 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
             report_lines(report, &mut lines);
             if report.strings > 1 {
                 format!(
-                    "[Enter] Done  [1-{}] Touch up that string  [B] Redo the unison  [V] Verify again  [Esc] Back to tuning",
-                    report.strings
+                    "[Enter] Done  [1-{}] Touch up that string  [B] Redo the {}  [V] Verify again  [Esc] Back to tuning",
+                    report.strings,
+                    if report.beats_measurable { "unison" } else { "last take" }
                 )
             } else {
                 "[Enter] Done  [1] Touch it up  [B] Redo the take  [V] Verify again  [Esc] Back to tuning"
@@ -156,14 +157,13 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Span::styled(source_tag(r), Theme::muted()),
         ]));
     }
-    if report.strings > 1 {
-        let beats = match (report.beats_measurable, report.unison_gap) {
-            (false, _) => ("beats too fast to measure here".to_string(), Theme::muted()),
-            (true, Some(g)) if g > crate::tuning::verification::SPREAD_LIMIT_CENTS => {
+    if report.strings > 1 && report.beats_measurable {
+        let beats = match report.unison_gap {
+            Some(g) if g > crate::tuning::verification::SPREAD_LIMIT_CENTS => {
                 (format!("beats {:.1} c", g), Theme::warning())
             }
-            (true, Some(g)) => (format!("clean (beats {:.1} c)", g), Theme::in_tune()),
-            (true, None) => ("clean".to_string(), Theme::in_tune()),
+            Some(g) => (format!("clean (beats {:.1} c)", g), Theme::in_tune()),
+            None => ("clean".to_string(), Theme::in_tune()),
         };
         let value = report
             .unison_cents
@@ -347,7 +347,7 @@ mod tests {
         let v = Verification::new("B5", 83, 989.44, 3, 2.0, 48_000, None);
         let p = panel(&v, &Recorder::new());
         let t = text(&p);
-        assert!(t.contains("Verify B5 · take 1 of 4"), "{t}");
+        assert!(t.contains("Verify B5 · take 1 of 3"), "no unison above A5: {t}");
         assert!(t.contains("Left string alone: mute the others."), "{t}");
         assert!(p.help.contains("[Space] Record"), "{}", p.help);
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
@@ -375,7 +375,7 @@ mod tests {
             t.contains("Touch up the center string (2): bring it up to about +0.5 c"),
             "{t}"
         );
-        assert!(t.contains("beats too fast to measure here"), "{t}");
+        assert!(!t.contains("unison"), "no unison line above A5: {t}");
     }
 
     #[test]
