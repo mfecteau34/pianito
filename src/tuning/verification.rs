@@ -365,6 +365,10 @@ pub struct Report {
     pub beats_measurable: bool,
     /// What to touch up (empty: nothing).
     pub advice: Vec<Advice>,
+    /// Below C3, two strings: partials 2-5 of string 1 minus string 2's
+    /// (partial number, cents), what the unison's beats come from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overtone_gaps: Vec<(u8, f64)>,
     /// Where the takes were kept, if they were.
     pub recordings: Option<String>,
     /// When it was made.
@@ -384,10 +388,12 @@ impl Report {
         let mut readings = Vec::new();
         let mut unison_cents = None;
         let mut unison_gap = None;
+        let mut overtones: Vec<(u8, &[(u8, f64)])> = Vec::new();
         for (take, analysis) in analyses {
             let Some(a) = analysis else { continue };
             match take {
                 Take::String(n) => {
+                    overtones.push((*n, &a.overtones));
                     if let Some((cents, source)) = a.value(midi, true) {
                         readings.push(StringReading {
                             string: *n,
@@ -401,12 +407,33 @@ impl Report {
                     }
                 }
                 Take::Unison => {
-                    unison_cents = a.value(midi, false).map(|v| v.0);
+                    // Below C3 the unison's pitch comes from the stiff-string
+                    // fit, which wound strings mislead (F#2, 18 Dec. 2026:
+                    // -2.7 c while the needle read +0.2): only its beats are
+                    // kept, the note's value is the strings' mean.
+                    unison_cents = a
+                        .value(midi, false)
+                        .map(|v| v.0)
+                        .filter(|_| midi >= BASS_MIDI);
                     unison_gap = a.beats.as_ref().and_then(|b| b.widest_upper());
                 }
             }
         }
         let advice = advise(&readings, tolerance);
+        // E2, 18 Dec. 2026: strings 0.9 c apart on the needle, the unison
+        // beating 5 c: string 1's partials 3-5 ran 3-6 c over string 2's,
+        // its partial 2 4 c under. Neither string beat alone.
+        let mut overtone_gaps = Vec::new();
+        if midi < BASS_MIDI && strings == 2 {
+            let of = |n: u8| overtones.iter().find(|o| o.0 == n).map(|o| o.1);
+            if let (Some(a), Some(b)) = (of(1), of(2)) {
+                for &(k, ca) in a {
+                    if let Some(&(_, cb)) = b.iter().find(|o| o.0 == k) {
+                        overtone_gaps.push((k, ((ca - cb) * 10.0).round() / 10.0));
+                    }
+                }
+            }
+        }
         Self {
             note: note.to_string(),
             midi,
@@ -418,6 +445,7 @@ impl Report {
             unison_gap,
             beats_measurable: midi <= BEATS_MAX_MIDI,
             advice,
+            overtone_gaps,
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -442,7 +470,7 @@ impl Report {
         })
     }
 
-    /// Below C3: partial 1 is weak, the reading less certain.
+    /// Below C3: strings read as the needle does, unison by its beats only.
     pub fn is_bass(&self) -> bool {
         self.midi < BASS_MIDI
     }
@@ -1249,6 +1277,43 @@ mod tests {
         assert_eq!(report.advice[0].string, 2);
         assert!(report.unison_cents.is_some());
         assert!(!report.is_ok());
+    }
+
+    #[test]
+    fn below_c3_the_unison_gives_no_pitch_and_the_note_is_the_strings_mean() {
+        let target = 110.0;
+        let a = |cents| {
+            crate::audio::verify::analyze_take(&take(target, cents, 4.0), SR, 45, target, None)
+        };
+        let r = Report::build(
+            "A2",
+            45,
+            target,
+            2,
+            2.0,
+            &[
+                (Take::String(1), a(0.0)),
+                (Take::String(2), a(1.0)),
+                (Take::Unison, a(0.5)),
+            ],
+        );
+        assert_eq!(r.unison_cents, None);
+        assert!(
+            r.readings.iter().all(|x| x.source == ValueSource::Needle),
+            "{r:?}"
+        );
+        let mean = (r.readings[0].cents + r.readings[1].cents) / 2.0;
+        assert_eq!(r.note_cents(), Some(mean));
+        // String 1 minus string 2, partial by partial.
+        assert_eq!(
+            r.overtone_gaps.iter().map(|g| g.0).collect::<Vec<_>>(),
+            vec![2, 3, 4, 5],
+            "{r:?}"
+        );
+        assert!(
+            r.overtone_gaps.iter().all(|g| (g.1 + 1.0).abs() < 0.2),
+            "{r:?}"
+        );
     }
 
     #[test]

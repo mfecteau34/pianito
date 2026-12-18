@@ -155,6 +155,12 @@ pub struct TakeAnalysis {
     /// From C6 up, a single string sounding two close pitches at once
     /// (false beats): the two, in cents from the target, lower first.
     pub two_pitches: Option<(f64, f64)>,
+    /// Below C3: what the live needle reads over the take (median, cents
+    /// from the target), see [`needle_cents`].
+    pub needle: Option<f64>,
+    /// Partials 2-5 found in the long window: number, and `f_k / k` in
+    /// cents from the target (to compare two strings partial by partial).
+    pub overtones: Vec<(u8, f64)>,
 }
 
 /// How a take's value was read.
@@ -170,6 +176,8 @@ pub enum ValueSource {
     /// Halfway between the two pitches a string with false beats sounds
     /// (C6 and up).
     TwoPitches,
+    /// What the live needle reads over the take (below C3).
+    Needle,
 }
 
 impl TakeAnalysis {
@@ -180,7 +188,13 @@ impl TakeAnalysis {
     ///   bridge pulls it): partials 2 and up, so the verdict agrees with
     ///   the needle and the strings' upper partials, which make a unison
     ///   beat, line up;
-    /// - below C3 (partial 1 is weak there): the model;
+    /// - below C3, on a single string: what the needle reads over the take
+    ///   (a wound string's partials can stray from the stiff-string curve,
+    ///   which then misplaces it: A2, G2 and F#2, Dec. 2026, a string read
+    ///   3-4 c off while the needle read it within 1 c and the unison
+    ///   didn't beat); the model if the needle couldn't read it;
+    /// - below C3, the unison take: the model (shown nowhere, see
+    ///   [`crate::tuning::verification::Report::build`]);
     /// - on a single string whose partial 1 moves more than
     ///   [`UNSTABLE_SPREAD_CENTS`] over the note: the model, below C6 (from
     ///   C6 up the note lasts a few slices and the model, fitted on them,
@@ -201,6 +215,9 @@ impl TakeAnalysis {
             }
         }
         if midi < BASS_MIDI {
+            if let (true, Some(n)) = (single_string, self.needle) {
+                return Some((n, ValueSource::Needle));
+            }
             return model.map(|v| (v, ValueSource::Model));
         }
         match self.peak {
@@ -244,7 +261,50 @@ pub fn analyze_take(
     noise: Option<&[f32]>,
 ) -> Option<TakeAnalysis> {
     let mut a = Analyzer::new(x, sample_rate, noise);
-    a.run(midi, target_hz)
+    let mut analysis = a.run(midi, target_hz)?;
+    if midi < BASS_MIDI {
+        analysis.needle = needle_cents(x, sample_rate, target_hz);
+    }
+    Some(analysis)
+}
+
+/// How long after the strike the needle is read (seconds), and from when
+/// its readings count (as [`analyze_take`]'s bass window).
+const NEEDLE_SECS: f64 = 3.0;
+const NEEDLE_FROM_SECS: f64 = 0.25;
+
+/// What the live needle reads over a take, in cents from `target_hz`: the
+/// take fed frame by frame (every 20 ms) through the same chain as the
+/// pitch worker (guided detection, [`crate::audio::SteadyReading`], median
+/// filter), keeping the frames the meter would show (confidence over 0.6)
+/// from [`NEEDLE_FROM_SECS`] to [`NEEDLE_SECS`] after the strike; their
+/// median.
+pub fn needle_cents(x: &[f32], sample_rate: u32, target_hz: f64) -> Option<f64> {
+    use crate::audio::{MedianFilter, PitchDetector, SteadyReading};
+    let target = target_hz as f32;
+    let det = PitchDetector::new(sample_rate);
+    let win = PitchDetector::max_window_samples(sample_rate);
+    let hop = (sample_rate as usize / 50).max(1);
+    let sr = sample_rate as f64;
+    let on = onset(x, sample_rate);
+    let stop = x.len().min(on + (NEEDLE_SECS * sr) as usize);
+    let from = on + (NEEDLE_FROM_SECS * sr) as usize;
+    let mut steady = SteadyReading::new(sample_rate);
+    let mut filter = MedianFilter::new(MedianFilter::DEFAULT_WINDOW);
+    let mut read = Vec::new();
+    let mut end = on + hop;
+    while end <= stop {
+        let w = &x[end.saturating_sub(win)..end];
+        if let Ok(p) = det.detect_for_target(w, target) {
+            let t = std::time::Duration::from_secs_f64((end - on) as f64 / sr);
+            let f = filter.push(steady.push(t, w, p.frequency, target));
+            if p.confidence > 0.6 && end >= from && f > 0.0 {
+                read.push(1200.0 * (f as f64 / target_hz).log2());
+            }
+        }
+        end += hop;
+    }
+    median(&read).map(round2)
 }
 
 struct Analyzer<'a> {
@@ -407,6 +467,12 @@ impl<'a> Analyzer<'a> {
             beats,
             partials: parts.len(),
             two_pitches,
+            needle: None,
+            overtones: parts
+                .iter()
+                .filter(|p| (2..=5).contains(&p.0))
+                .map(|p| (p.0 as u8, round2(cents(p.1 / p.0 as f64, target))))
+                .collect(),
         })
     }
 
@@ -1013,16 +1079,58 @@ mod tests {
             beats: None,
             partials: 1,
             two_pitches: None,
+            needle: None,
+            overtones: vec![],
         };
         assert_eq!(a.value(106, true), Some((7.0, ValueSource::Peak)));
         assert_eq!(a.value(80, true), Some((1.7, ValueSource::Model)));
     }
 
     #[test]
-    fn the_bass_reads_the_model() {
+    fn the_bass_reads_a_string_as_the_needle_does() {
         let x = string(110.0, 2e-4, 4.0, None);
         let a = analyze_take(&x, SR, 45, 110.0, None).unwrap();
-        assert_eq!(a.value(45, true).unwrap().1, ValueSource::Model);
+        let needle = a.needle.expect("the needle reads the take");
+        assert_eq!(a.value(45, true), Some((needle, ValueSource::Needle)));
+        // The unison keeps the model (only its beats are shown).
+        assert_eq!(a.value(45, false).unwrap().1, ValueSource::Model);
+        // Above C3 the needle isn't run.
+        let x = string(220.0, 2e-4, 3.0, None);
+        assert_eq!(analyze_take(&x, SR, 57, 220.0, None).unwrap().needle, None);
+    }
+
+    #[test]
+    fn a_bass_string_with_irregular_partials_reads_as_the_needle() {
+        // A2/G2/F#2, Dec. 2026: partials 3 and 5 sat several cents over the
+        // stiff-string curve; the model followed them, the needle did not.
+        let f0 = 110.0;
+        let b = 2e-4;
+        let n = 4 * SR as usize;
+        let strike = SR as usize / 2;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                if i < strike {
+                    return 0.0;
+                }
+                let t = (i - strike) as f64 / SR as f64;
+                let mut v = 0.0;
+                for k in 1..=8 {
+                    let kf = k as f64;
+                    let off = if k == 3 || k == 5 { 12.0 } else { 0.0 };
+                    let fk = kf * f0 * (1.0 + b * kf * kf).sqrt() * 2f64.powf(off / 1200.0);
+                    v += (std::f64::consts::TAU * fk * t).sin() / kf;
+                }
+                (0.2 * v * (-t / 3.0).exp()) as f32
+            })
+            .collect();
+        let a = analyze_take(&x, SR, 45, f0, None).unwrap();
+        let (cents, source) = a.value(45, true).unwrap();
+        assert_eq!(source, ValueSource::Needle);
+        let model = a.model.map(|s| s.median).unwrap_or(a.p1_model_cents);
+        assert!(
+            (cents - model).abs() > 1.0,
+            "needle {cents} vs model {model}"
+        );
     }
 
     #[test]

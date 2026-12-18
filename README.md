@@ -419,12 +419,28 @@ slice until the note fades and the medians are kept; the unison's partials
 strings (partial 1 and the high partials beat on a single string too).
 Between C3 and B4, as the needle there, a string is read by partials 2 and
 up (partial 1 often sits off them, pulled by the bridge); elsewhere by
-partial 1's own peak (the stiff-string model in the bass: a wound string
-whose partials stray from that model can read several cents off the
-needle, so below C3 a touch-up comes with a reminder that a string the
-needle reads in tolerance, in a unison that doesn't beat, can stay). On 178 recorded
-takes it gives the same values as the independent field-test analyzer it
-was ported from, to 0.01 c.
+partial 1's own peak. Below C3 a string is read the way the needle reads
+it: the take goes frame by frame through the needle's own chain and the
+median is kept. The stiff-string model used there before followed a wound
+string's stray partials (A2, G2 and F#2 read 3-4 c off while the needle
+read them within 1 c and the unison didn't beat). Above C3, on 178
+recorded takes, the analysis gives the same values as the independent
+field-test analyzer it was ported from, to 0.01 c.
+
+The unison line shows its beats: `no beats` (the strings sound
+together), `beats N c, fine` (at most 1 c) or `beats N c`. No beats says
+nothing about the pitch, only the strings' lines do; when a string is to
+be touched up, the report says so. Below C3 the unison has no pitch of
+its own (its stiff-string fit strays like the strings'), the note's
+value is the strings' mean. When the unison beats while the needle reads
+the strings together, the report says their overtones don't line up (no
+string beat alone on partials 2-5 in the takes from E2 to B2: the beats
+come from the strings differing) and lists, partial by partial, the left
+string's overtones against the right one's (E2: partial 2 -3.9 c,
+partials 3-5 +4.8 to +6.2 c): no peg position lines them all up, the
+note can stay. Measured on each string alone, these gaps don't always
+make the unison beat (strings sounding together can pull each other in),
+so they are shown only when it does.
 
 The report takes the meter's place:
 
@@ -438,9 +454,10 @@ The report takes the meter's place:
 ```
 
 A reading may carry a tag, explained in a legend under the report:
+`(needle)` below C3, read as the needle reads it;
 `(estimated)` below C6 when the string's pitch wavered during the take
-and the value is worked out from all its partials together (always in
-the bass; from C6 up, where a note lasts only a few slices and that fit
+and the value is worked out from all its partials together (in the bass
+when the needle couldn't read the take; from C6 up, where a note lasts only a few slices and that fit
 strays, a wavering string keeps the median of its peaks); `(overtones)` from C3
 to B4, where the needle and the reading follow partials 2-4; `(two
 pitches, N c apart)` from C6 up, when a single string sounds two close

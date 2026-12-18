@@ -176,12 +176,15 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Some(g) if g > crate::tuning::verification::SPREAD_LIMIT_CENTS => {
                 (format!("beats {:.1} c", g), Theme::warning())
             }
-            Some(g) => (format!("clean (beats {:.1} c)", g), Theme::in_tune()),
-            None => ("clean".to_string(), Theme::in_tune()),
+            Some(g) => (format!("beats {:.1} c, fine", g), Theme::in_tune()),
+            None => ("no beats".to_string(), Theme::in_tune()),
         };
-        let value = report
-            .unison_cents
-            .map_or("    -   ".to_string(), |c| format!("{:>+6.1} c   ", c));
+        // Below C3 the unison has no pitch of its own (see Report::build).
+        let value = match report.unison_cents {
+            Some(c) => format!("{:>+6.1} c   ", c),
+            None if report.is_bass() => " ".repeat(11),
+            None => "    -   ".to_string(),
+        };
         lines.push(Line::from(vec![
             Span::raw(format!("  {:<10}", "unison")),
             Span::raw(value),
@@ -227,9 +230,38 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         )));
     }
     if report.advice.is_empty() && report.unison_beats() {
+        // E2 to B2, Dec. 2026: no string beat alone on partials 2-5; the
+        // unison's beats (1.4 to 5 c) came from overtones that don't line
+        // up between the two strings, the needle reading them together.
+        let text = if report.is_bass() {
+            "The unison beats although the needle reads the strings together: their overtones don't line up (the strings differ), no peg position lines them all up. Each string is in tolerance, it can stay: [Enter] to go on."
+        } else {
+            "The unison beats although each string reads close: listen, and touch up if needed."
+        };
+        lines.push(Line::from(Span::styled(text, Theme::warning())));
+        if report.is_bass() && !report.overtone_gaps.is_empty() {
+            let gaps: Vec<String> = report
+                .overtone_gaps
+                .iter()
+                .map(|(k, c)| format!("partial {k} {c:+.1} c"))
+                .collect();
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "Left string's overtones against the right one's: {}.",
+                    gaps.join(", ")
+                ),
+                Theme::muted(),
+            )));
+        }
+    }
+    if !report.advice.is_empty()
+        && report.strings > 1
+        && report.beats_measurable
+        && !report.unison_beats()
+    {
         lines.push(Line::from(Span::styled(
-            "The unison beats although each string reads close: listen, and touch up if needed.",
-            Theme::warning(),
+            "No beats in the unison only means the strings sound together, not that they are at the target: the strings' lines tell that.",
+            Theme::muted(),
         )));
     }
     for (source, text) in LEGEND {
@@ -237,21 +269,11 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             lines.push(Line::from(Span::styled(text.to_string(), Theme::muted())));
         }
     }
-    if report.is_bass() {
+    if report.is_bass() && report.strings > 1 && report.beats_measurable {
         lines.push(Line::from(Span::styled(
-            "Bass note: partial 1 is weak here, the reading is less certain.",
+            "Bass note: the unison is judged by its beats only; the note's value is the strings' mean.",
             Theme::muted(),
         )));
-        // A2, 17 Dec. 2026: string 2's partials 3 and 5 sat 5-10 c over the
-        // rest, the model read +4.8 c, the needle +0.6 c, and the unison
-        // showed no beat. Too few bass takes yet to tell such a string
-        // from the reading.
-        if !report.advice.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "A wound string's partials can be irregular: if the needle reads it in tolerance and the unison doesn't beat, it can stay.",
-                Theme::muted(),
-            )));
-        }
     }
     if let Some(folder) = &report.recordings {
         lines.push(Line::from(Span::styled(
@@ -296,10 +318,14 @@ fn bring(now: f64, aim: f64) -> String {
 
 /// What the tag after a reading means, one line each, shown under the
 /// report for the tags it carries.
-const LEGEND: [(ValueSource, &str); 3] = [
+const LEGEND: [(ValueSource, &str); 4] = [
+    (
+        ValueSource::Needle,
+        "(needle): below C3, read the way the needle reads it, over the take (a wound string's partials are too irregular to work it out from them).",
+    ),
     (
         ValueSource::Model,
-        "(estimated): below C6, the string's pitch wavered during the take, so it is worked out from all its partials together (in the bass, always).",
+        "(estimated): below C6, the string's pitch wavered during the take, so it is worked out from all its partials together (in the bass, when the needle couldn't read it).",
     ),
     (
         ValueSource::Upper,
@@ -318,6 +344,7 @@ fn source_tag(r: &StringReading) -> String {
         ValueSource::Peak => String::new(),
         ValueSource::Model => "  (estimated)".to_string(),
         ValueSource::Upper => "  (overtones)".to_string(),
+        ValueSource::Needle => "  (needle)".to_string(),
         ValueSource::TwoPitches => match r.apart {
             Some(a) => format!("  (two pitches, {:.0} c apart)", a),
             None => "  (two pitches)".to_string(),
@@ -384,6 +411,7 @@ mod tests {
             unison_gap: Some(0.6),
             beats_measurable: false,
             advice,
+            overtone_gaps: vec![],
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -419,30 +447,90 @@ mod tests {
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
     }
 
+    fn lines_of(r: &Report) -> String {
+        let mut lines = Vec::new();
+        report_lines(r, &mut lines);
+        text(&VerifyPanel {
+            lines,
+            help: String::new(),
+        })
+    }
+
     #[test]
-    fn a_bass_touch_up_says_the_needle_may_disagree() {
+    fn a_bass_unison_shows_its_beats_not_a_pitch() {
+        // F#2, 18 Dec. 2026: the unison read -2.7 c "clean" next to strings
+        // at +0.1 and +0.2 on the needle.
+        let mut r = report(vec![]);
+        r.midi = 42;
+        r.strings = 2;
+        r.readings.truncate(2);
+        r.unison_cents = None;
+        r.unison_gap = None;
+        r.beats_measurable = true;
+        let t = lines_of(&r);
+        let unison = t.lines().find(|l| l.contains("unison")).unwrap();
+        assert!(unison.contains("no beats"), "{t}");
+        assert!(!unison.contains(" c") && !unison.contains('-'), "{t}");
+        assert!(t.contains("judged by its beats only"), "{t}");
+        assert!(t.contains("In tune"), "{t}");
+    }
+
+    #[test]
+    fn bass_beats_with_strings_together_show_the_overtones() {
+        // B2, 17 Dec. 2026: 1.4 c of beats, the needle 0.6 c apart.
+        let mut r = report(vec![]);
+        r.midi = 47;
+        r.strings = 2;
+        r.readings.truncate(2);
+        r.unison_cents = None;
+        r.unison_gap = Some(1.4);
+        r.beats_measurable = true;
+        let t = lines_of(&r);
+        assert!(t.contains("beats 1.4 c"), "{t}");
+        assert!(t.contains("overtones don't line up"), "{t}");
+        assert!(t.contains("it can stay"), "{t}");
+        assert!(!t.contains("Left string's overtones"), "{t}");
+        // E2, 18 Dec. 2026.
+        r.unison_gap = Some(4.95);
+        r.overtone_gaps = vec![(2, -3.9), (3, 2.6), (4, 5.2), (5, 5.9)];
+        let t = lines_of(&r);
+        assert!(
+            t.contains("Left string's overtones against the right one's: partial 2 -3.9 c, partial 3 +2.6 c, partial 4 +5.2 c, partial 5 +5.9 c."),
+            "{t}"
+        );
+        r.midi = 60;
+        let t = lines_of(&r);
+        assert!(!t.contains("overtones don't line up"), "{t}");
+        assert!(t.contains("listen, and touch up"), "{t}");
+    }
+
+    #[test]
+    fn no_beats_next_to_a_touch_up_says_it_is_not_the_pitch() {
         let mut r = report(vec![Advice {
-            string: 2,
-            now: 4.8,
+            string: 1,
+            now: 3.0,
             aim: 0.5,
             reason: Reason::OffTarget,
         }]);
-        r.midi = 45;
-        let mut lines = Vec::new();
-        report_lines(&r, &mut lines);
-        let t = text(&VerifyPanel {
-            lines,
-            help: String::new(),
-        });
-        assert!(t.contains("partials can be irregular"), "{t}");
+        r.beats_measurable = true;
+        r.unison_gap = None;
+        let t = lines_of(&r);
+        assert!(t.contains("not that they are at the target"), "{t}");
         r.advice.clear();
-        let mut lines = Vec::new();
-        report_lines(&r, &mut lines);
-        let t = text(&VerifyPanel {
-            lines,
-            help: String::new(),
-        });
-        assert!(!t.contains("partials can be irregular"), "{t}");
+        let t = lines_of(&r);
+        assert!(!t.contains("not that they are at the target"), "{t}");
+    }
+
+    #[test]
+    fn a_needle_reading_is_tagged_and_explained() {
+        let mut r = report(vec![]);
+        r.midi = 45;
+        for x in &mut r.readings {
+            x.source = crate::audio::verify::ValueSource::Needle;
+        }
+        let t = lines_of(&r);
+        assert!(t.contains("(needle)"), "{t}");
+        assert!(t.contains("read the way the needle reads it"), "{t}");
     }
 
     #[test]

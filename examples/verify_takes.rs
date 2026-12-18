@@ -73,6 +73,7 @@ fn report(args: &[String]) {
                     pianito::audio::verify::ValueSource::Model => "m",
                     pianito::audio::verify::ValueSource::Upper => "u",
                     pianito::audio::verify::ValueSource::TwoPitches => "d",
+                    pianito::audio::verify::ValueSource::Needle => "n",
                 }
             )
         })
@@ -88,11 +89,12 @@ fn report(args: &[String]) {
         })
         .collect();
     println!(
-        "{} {}  unison {}  gap {}  ok {}  advice: {}",
+        "{} {}  unison {}  gap {}  overtones {:?}  ok {}  advice: {}",
         folder.display(),
         readings.join(" "),
         r.unison_cents.map_or("-".into(), |c| format!("{:+.1}", c)),
         r.unison_gap.map_or("-".into(), |c| format!("{:.1}", c)),
+        r.overtone_gaps,
         r.is_ok(),
         if advice.is_empty() {
             "none".into()
