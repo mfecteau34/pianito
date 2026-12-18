@@ -197,7 +197,12 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             "the note".to_string()
         };
         lines.push(Line::from(Span::styled(
-            format!("Touch up the {}: {}.", which, bring(a.now, a.aim)),
+            format!(
+                "Touch up the {}: {}{}.",
+                which,
+                bring(a.now, a.aim),
+                swings(report, a.string)
+            ),
             Theme::warning().add_modifier(Modifier::BOLD),
         )));
     }
@@ -232,6 +237,19 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
     }
 }
 
+/// For a string sounding two pitches: how to read the needle on it.
+fn swings(report: &Report, string: u8) -> &'static str {
+    if report
+        .readings
+        .iter()
+        .any(|r| r.string == string && r.source == ValueSource::TwoPitches)
+    {
+        " (it sounds two pitches: the needle swings between two values, aim their middle)"
+    } else {
+        ""
+    }
+}
+
 /// Where to bring a string read at `now` (cents), and which way: down
 /// means going a little below `aim` and back up, so the pin sets rising.
 fn bring(now: f64, aim: f64) -> String {
@@ -261,7 +279,7 @@ const LEGEND: [(ValueSource, &str); 3] = [
     ),
     (
         ValueSource::TwoPitches,
-        "(two pitches): the string sounds two close pitches at once (false beats: a bridge or string defect). The value is halfway between; no touch-up is advised, nothing can read it closer.",
+        "(two pitches): the string sounds two close pitches at once (false beats: a bridge or string defect). The value is halfway between; a touch-up is advised only when both pitches are off target on the same side, nothing can read it closer.",
     ),
 ];
 
@@ -292,9 +310,10 @@ pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
     };
     match report.and_then(|r| r.advice.iter().find(|a| a.string == n)) {
         Some(a) => format!(
-            "Touch-up: {}, {}, then [Space] verifies again",
+            "Touch-up: {}, {}{}, then [Space] verifies again",
             which,
-            bring(a.now, a.aim)
+            bring(a.now, a.aim),
+            report.map_or("", |r| swings(r, n))
         ),
         None => format!("Touch-up: {}, then [Space] verifies again", which),
     }
@@ -347,7 +366,10 @@ mod tests {
         let v = Verification::new("B5", 83, 989.44, 3, 2.0, 48_000, None);
         let p = panel(&v, &Recorder::new());
         let t = text(&p);
-        assert!(t.contains("Verify B5 · take 1 of 3"), "no unison above A5: {t}");
+        assert!(
+            t.contains("Verify B5 · take 1 of 3"),
+            "no unison above A5: {t}"
+        );
         assert!(t.contains("Left string alone: mute the others."), "{t}");
         assert!(p.help.contains("[Space] Record"), "{}", p.help);
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
@@ -376,6 +398,28 @@ mod tests {
             "{t}"
         );
         assert!(!t.contains("unison"), "no unison line above A5: {t}");
+    }
+
+    #[test]
+    fn a_string_with_two_pitches_is_aimed_by_their_middle() {
+        let mut r = report(vec![Advice {
+            string: 2,
+            now: 7.6,
+            aim: 0.5,
+            reason: Reason::OffTarget,
+        }]);
+        r.readings[1].cents = 7.6;
+        r.readings[1].source = ValueSource::TwoPitches;
+        r.readings[1].apart = Some(8.7);
+        let mut lines = Vec::new();
+        report_lines(&r, &mut lines);
+        let t = text(&VerifyPanel {
+            lines,
+            help: String::new(),
+        });
+        assert!(t.contains("7.6 c above the target"), "{t}");
+        assert!(t.contains("aim their middle"), "{t}");
+        assert!(touch_up_hint(3, Some(&r), 2).contains("aim their middle"));
     }
 
     #[test]

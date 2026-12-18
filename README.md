@@ -434,8 +434,10 @@ value is worked out from all its partials together; `(overtones)` from C3
 to B4, where the needle and the reading follow partials 2-4; `(two
 pitches, N c apart)` from C6 up, when a single string sounds two close
 pitches at once (false beats, a bridge or string defect): the value is
-halfway between and no touch-up is advised for that string, since which
-pitch is the louder changes from strike to strike.
+halfway between, since which pitch is the louder changes from strike to
+strike. Such a string is sent back only when both its pitches lie outside
+the tolerance on the same side (the whole string is off); the advice then
+says to aim the middle of the two values the needle swings between.
 
 A string is sent back when it is outside the tolerance (the report says
 how far above or below the target) or more than 1 c from the others (it's

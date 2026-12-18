@@ -455,12 +455,13 @@ impl Report {
 /// what a needle can show.
 pub fn advise(readings: &[StringReading], tolerance: f64) -> Vec<Advice> {
     // A string sounding two pitches can't be read closer than their gap:
-    // no advice for it, and it doesn't set the level for the others.
+    // no advice for it, and it doesn't set the level for the others...
     let sure: Vec<StringReading> = readings
         .iter()
         .filter(|r| r.source != ValueSource::TwoPitches)
         .copied()
         .collect();
+    let all = readings;
     let readings = &sure[..];
     let round = |v: f64| (v * 2.0).round() / 2.0;
     let n = readings.len();
@@ -489,7 +490,7 @@ pub fn advise(readings: &[StringReading], tolerance: f64) -> Vec<Advice> {
         _ => AIM_CENTS,
     };
     let aim = round(level).clamp(-tolerance, tolerance);
-    readings
+    let mut advice: Vec<Advice> = readings
         .iter()
         .filter_map(|r| {
             let reason = if r.cents.abs() > tolerance {
@@ -506,7 +507,20 @@ pub fn advise(readings: &[StringReading], tolerance: f64) -> Vec<Advice> {
                 reason,
             })
         })
-        .collect()
+        .collect();
+    // Unless both its pitches lie outside the tolerance, on the same side:
+    // then the whole string is off (A#7, 17 Dec. 2026: +2.7 and +11.4 c).
+    advice.extend(all.iter().filter_map(|r| {
+        let half = r.apart? / 2.0;
+        (r.source == ValueSource::TwoPitches && r.cents.abs() - half > tolerance).then(|| Advice {
+            string: r.string,
+            now: r.cents,
+            aim,
+            reason: Reason::OffTarget,
+        })
+    }));
+    advice.sort_by_key(|a| a.string);
+    advice
 }
 
 /// Where a note's takes are kept: `<root>/<YYYY-MM-DD>-<note>/<HHhMM>/`.
@@ -929,6 +943,21 @@ mod tests {
         let mut r = [reading(1, 0.2), reading(2, -4.5), reading(3, 0.1)];
         r[1].source = ValueSource::TwoPitches;
         assert!(advise(&r, 2.0).is_empty());
+    }
+
+    #[test]
+    fn a_string_with_both_pitches_off_is_brought_back() {
+        // A#7, 17 Dec. 2026: string 2 sounded +2.7 and +11.4 c.
+        let mut r = [reading(1, -3.3), reading(2, 7.6), reading(3, -2.1)];
+        for (x, apart) in r.iter_mut().zip([9.4, 8.7, 10.9]) {
+            x.source = ValueSource::TwoPitches;
+            x.apart = Some(apart);
+        }
+        let a = advise(&r, 2.0);
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!(a[0].string, 2);
+        assert_eq!(a[0].reason, Reason::OffTarget);
+        assert!(a[0].aim < a[0].now);
     }
 
     #[test]
