@@ -10,7 +10,7 @@ use ratatui::{
 use crate::audio::verify::ValueSource;
 use crate::audio::Recorder;
 use crate::tuning::verification::{
-    string_name, Phase, Reason, Report, StringReading, Verification,
+    string_name, Phase, Reason, Report, Room, StringReading, Verification,
 };
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
@@ -41,10 +41,7 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                 secs
             )));
             if current.is_some_and(|(_, i, _)| i == 1) {
-                lines.push(Line::from(Span::styled(
-                    "First take: wait about half a second after [Space] before striking, so the room is heard alone.",
-                    Theme::muted(),
-                )));
+                lines.push(Line::from(Span::styled(FIRST_TAKE_HINT, Theme::muted())));
             }
             format!(
                 "[Space] Record  {}[B] Previous take  [S] Skip verifying  [Esc] Back to tuning",
@@ -54,10 +51,27 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
         Phase::Recording => {
             take_line(&mut lines);
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
+            let strike = Line::from(Span::styled(
                 format!("Strike!  Let it ring...  {:.1} s", v.seconds_left(recorder)),
                 Theme::in_tune().add_modifier(Modifier::BOLD),
-            )));
+            ));
+            match v.room(recorder) {
+                None => lines.push(strike),
+                Some(room) => {
+                    match room {
+                        Room::Listening => lines.push(Line::from(Span::styled(
+                            "Listening to the room...  wait.",
+                            Theme::warning().add_modifier(Modifier::BOLD),
+                        ))),
+                        Room::Heard => lines.push(strike),
+                        Room::StruckTooSoon => lines.push(Line::from(Span::styled(
+                            "Struck too soon: the room wasn't heard alone. [R] restarts this take.",
+                            Theme::warning().add_modifier(Modifier::BOLD),
+                        ))),
+                    }
+                    lines.push(Line::from(Span::styled(FIRST_TAKE_HINT, Theme::muted())));
+                }
+            }
             format!("{}[R] Restart this take  [Esc] Back to tuning", tune)
         }
         Phase::Problem(problems) => {
@@ -237,6 +251,10 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
     }
 }
 
+/// Under the first take, before and while it records.
+const FIRST_TAKE_HINT: &str =
+    "First take: wait about half a second after [Space] before striking, so the room is heard alone.";
+
 /// For a string sounding two pitches: how to read the needle on it.
 fn swings(report: &Report, string: u8) -> &'static str {
     if report
@@ -372,6 +390,22 @@ mod tests {
         );
         assert!(t.contains("Left string alone: mute the others."), "{t}");
         assert!(p.help.contains("[Space] Record"), "{}", p.help);
+        assert!(t.contains("wait about half a second after [Space]"), "{t}");
+    }
+
+    #[test]
+    fn the_first_take_keeps_its_hint_while_recording() {
+        let recorder = Recorder::new();
+        let mut v = Verification::new("E3", 52, 164.8, 2, 2.0, 48_000, None);
+        v.start(&recorder, std::time::Instant::now());
+        recorder.push(&vec![0.001f32; 4_800]);
+        let t = text(&panel(&v, &recorder));
+        assert!(t.contains("Listening to the room"), "{t}");
+        assert!(!t.contains("Strike!"), "{t}");
+        assert!(t.contains("wait about half a second after [Space]"), "{t}");
+        recorder.push(&vec![0.001f32; 24_000]);
+        let t = text(&panel(&v, &recorder));
+        assert!(t.contains("Strike!"), "{t}");
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
     }
 

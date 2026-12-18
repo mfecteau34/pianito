@@ -133,6 +133,15 @@ impl Recorder {
         self.inner.lock().unwrap().clone().unwrap_or_default()
     }
 
+    /// A copy of the take's first `n` samples so far, recording going on.
+    pub fn head(&self, n: usize) -> Vec<f32> {
+        self.inner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(Vec::new(), |t| t[..n.min(t.len())].to_vec())
+    }
+
     /// Stop and hand over the take (empty when none was recording).
     pub fn stop(&self) -> Vec<f32> {
         self.inner.lock().unwrap().take().unwrap_or_default()

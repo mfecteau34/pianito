@@ -389,12 +389,16 @@ takes, shown step by step in its place:
    its length, to reach the key. The room before the first take's strike,
    if quiet (30 dB under the strike), is subtracted from every analysis so
    a hum's peaks don't pose as partials: on the first take, wait about half
-   a second after `Space` before striking (the screen says so).
+   a second after `Space` before striking. The screen says so, and while
+   the take records it says "Listening to the room... wait", then
+   "Strike!" once 0.35 s of room is heard; struck sooner, it says so
+   (`R` restarts the take). A key click or a room noise isn't taken for a
+   strike: it must stand 25 dB over the room and last 20 ms.
 2. The same for each other string (move the mutes as asked), then, up to
    A5, the unison with every mute removed. Above A5 its beats are too fast
    to measure, so it is not recorded: the strings' mean gives the note's
    value. A take lasts 2 s from C6 up (the note fades within a second or
-   two there), 5 s (C5-B5) to 10 s (below C2), a unison 8 to 20 s: its
+   two there), 5 s (C5-B5) to 10 s (below C2), a unison 8 to 15 s: its
    slow beats must pass several times.
    From C6 up only the note's first 20 dB are read (10 dB from C7, where
    the note loses that much in a quarter second), past the strike's first

@@ -46,7 +46,7 @@ const DURATIONS: [(u8, (f32, f32)); 6] = [
     (72, (5.0, 8.0)),  // C5-B5
     (60, (7.0, 10.0)), // C4-B4
     (48, (7.0, 14.0)), // C3-B3
-    (36, (8.0, 20.0)), // C2-B2
+    (36, (8.0, 15.0)), // C2-B2: 44 dB down 8 s after the strike (B2, 17 Dec.)
     (0, (10.0, 20.0)), // below C2 (single strings)
 ];
 
@@ -517,12 +517,14 @@ pub fn advise(readings: &[StringReading], tolerance: f64) -> Vec<Advice> {
     // then the whole string is off (A#7, 17 Dec. 2026: +2.7 and +11.4 c).
     advice.extend(all.iter().filter_map(|r| {
         let half = r.apart? / 2.0;
-        (r.source == ValueSource::TwoPitches && r.cents.abs() - half > tolerance).then(|| Advice {
-            string: r.string,
-            now: r.cents,
-            aim,
-            reason: Reason::OffTarget,
-        })
+        (r.source == ValueSource::TwoPitches && r.cents.abs() - half > tolerance).then_some(
+            Advice {
+                string: r.string,
+                now: r.cents,
+                aim,
+                reason: Reason::OffTarget,
+            },
+        )
     }));
     advice.sort_by_key(|a| a.string);
     advice
@@ -619,6 +621,22 @@ impl Job {
     }
 }
 
+/// While the first take records: whether the room has been heard alone
+/// before the strike (the analysis subtracts it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    /// Not long enough yet, and nothing struck: wait.
+    Listening,
+    /// Heard alone long enough: strike.
+    Heard,
+    /// Struck before the room was heard alone.
+    StruckTooSoon,
+}
+
+/// Room to hear before the strike: the analysis wants 0.3 s, ending 50 ms
+/// before it.
+pub const ROOM_SECS: f32 = 0.35;
+
 /// Where the verification stands.
 #[derive(Debug)]
 pub enum Phase {
@@ -707,6 +725,47 @@ impl Verification {
         self.plan
             .get(self.step)
             .map(|&t| (t, self.step + 1, self.plan.len()))
+    }
+
+    /// While the first take records (no room heard yet in this
+    /// verification): where the room stands. A strike is a 5 ms block
+    /// 25 dB over the median of the blocks before it, the next 20 ms
+    /// staying 20 dB over: a key click or a room noise doesn't last (on
+    /// the 175 takes kept, the 9 struck within 0.35 s are caught, no other).
+    pub fn room(&self, recorder: &Recorder) -> Option<Room> {
+        if !matches!(self.phase, Phase::Recording) || !self.silence.is_empty() {
+            return None;
+        }
+        const HOLD: usize = 4;
+        let b = self.samples(0.005).max(1);
+        let need = self.samples(ROOM_SECS);
+        let x = recorder.head(need + (HOLD + 1) * b);
+        let rms: Vec<f64> = x
+            .chunks_exact(b)
+            .map(|c| (c.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / b as f64).sqrt())
+            .collect();
+        let mut before: Vec<f64> = Vec::new();
+        for i in 0..rms.len().min(need / b) {
+            if !before.is_empty() {
+                let mut sorted = before.clone();
+                sorted.sort_by(f64::total_cmp);
+                let med = sorted[sorted.len() / 2].max(1e-9);
+                if rms[i] >= 10f64.powf(25.0 / 20.0) * med {
+                    let Some(next) = rms.get(i + 1..i + 1 + HOLD) else {
+                        return Some(Room::Listening); // too early to tell
+                    };
+                    if next.iter().all(|&r| r >= 10.0 * med) {
+                        return Some(Room::StruckTooSoon);
+                    }
+                }
+            }
+            before.push(rms[i]);
+        }
+        Some(if x.len() >= need {
+            Room::Heard
+        } else {
+            Room::Listening
+        })
     }
 
     /// Seconds left in the current take, once started.
@@ -926,6 +985,7 @@ mod tests {
         assert_eq!(durations(94), (2.0, 2.0));
         assert_eq!(durations(50), (7.0, 14.0));
         assert_eq!(durations(30), (10.0, 20.0));
+        assert_eq!(durations(47), (8.0, 15.0));
         assert_eq!(
             Take::plan(3, 60),
             vec![
@@ -1217,6 +1277,38 @@ mod tests {
         let r = v.report().expect("a report");
         assert_eq!(r.readings.len(), 2, "the strings' takes are kept");
         assert!(r.unison_cents.is_some_and(|c| c.abs() < 0.5), "{r:?}");
+    }
+
+    #[test]
+    fn the_room_is_heard_before_the_first_strike() {
+        let recorder = Recorder::new();
+        let mut v = Verification::new("D4", 62, 293.66, 1, 2.0, SR, None);
+        let now = Instant::now();
+        assert_eq!(v.room(&recorder), None, "not recording");
+        v.start(&recorder, now);
+        let hiss = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| 0.001 * (((i * 7919) % 1000) as f32 / 500.0 - 1.0))
+                .collect()
+        };
+        recorder.push(&hiss(SR as usize / 10));
+        assert_eq!(v.room(&recorder), Some(Room::Listening));
+        // A key click (5 ms) is no strike.
+        recorder.push(&vec![0.2f32; SR as usize / 200]);
+        recorder.push(&hiss(SR as usize / 20));
+        assert_eq!(v.room(&recorder), Some(Room::Listening));
+        recorder.push(&hiss(SR as usize / 2));
+        assert_eq!(v.room(&recorder), Some(Room::Heard));
+        // A strike now changes nothing.
+        recorder.push(&take(293.66, 0.0, 1.0)[SR as usize - 10..]);
+        assert_eq!(v.room(&recorder), Some(Room::Heard));
+
+        // Struck 0.1 s in: too soon.
+        let mut v = Verification::new("D4", 62, 293.66, 1, 2.0, SR, None);
+        v.start(&recorder, now);
+        recorder.push(&hiss(SR as usize / 10));
+        recorder.push(&take(293.66, 0.0, 1.5)[SR as usize - 10..]);
+        assert_eq!(v.room(&recorder), Some(Room::StruckTooSoon));
     }
 
     #[test]
