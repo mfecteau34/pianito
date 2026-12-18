@@ -396,9 +396,11 @@ takes, shown step by step in its place:
    value. A take lasts 2 s from C6 up (the note fades within a second or
    two there), 5 s (C5-B5) to 10 s (below C2), a unison 8 to 20 s: its
    slow beats must pass several times.
-   From C6 up only the note's first 20 dB are read, past the strike's
-   first 0.1 s: after that, what's left is the aftersound, a slower mode a
-   few cents off, then the room.
+   From C6 up only the note's first 20 dB are read (10 dB from C7, where
+   the note loses that much in a quarter second), past the strike's first
+   0.1 s: after that, what's left is the aftersound, a slower mode the
+   note's strings share, a few cents off, then the room. The needle reads
+   the strike too.
    `B` goes back a take.
 3. Each take is checked: a strike standing at least 30 dB over the room
    before it (relative, so the input level doesn't matter: only clipping

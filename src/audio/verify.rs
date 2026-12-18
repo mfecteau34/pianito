@@ -47,6 +47,12 @@ pub const TWO_PITCHES_CENTS: std::ops::Range<f64> = 3.0..15.0;
 /// from C6 to E7 the second pitches run 0.45 to 0.96; single pitches show
 /// sidelobes and room peaks under 0.4.
 pub const TWO_PITCHES_RATIO: f64 = 0.4;
+/// From this note (C7) up, only the note's first 10 dB are read. The note
+/// loses 15 to 20 dB in its first quarter second there, and what follows is
+/// the aftersound the strings of the note share, a cent or more off: B7
+/// (17 Dec. 2026) read -2.3 / -1.9 / -2.1 c, -1.4 / -1.9 / -1.1 at the
+/// strike, where the needle reads it. One slice or two, at that pace.
+pub const FAST_DECAY_MIDI: u8 = 96;
 /// From this note (C6) up, the note's reading is taken from its first
 /// 20 dB only, in quarter-second slices: it fades within a second or two.
 pub const TREBLE_MIDI: u8 = 84;
@@ -451,8 +457,9 @@ impl<'a> Analyzer<'a> {
         midi: u8,
     ) -> Vec<(f64, f64, Option<f64>, Option<f64>)> {
         // From C6 up the note sounds for about a second: shorter slices
-        // see it, and only its first 20 dB count. Later on what's left is
-        // the aftersound, a slower mode a few cents off, then the room.
+        // see it, and only its first 20 dB count (10 dB from C7). Later on
+        // what's left is the aftersound, a slower mode a few cents off,
+        // then the room.
         let treble = midi >= TREBLE_MIDI;
         let secs: f64 = if midi < 48 {
             1.0
@@ -462,7 +469,13 @@ impl<'a> Analyzer<'a> {
             0.5
         };
         let hop = secs.min(0.5);
-        let floor = if treble { 0.1 } else { 0.01 };
+        let floor = if midi >= FAST_DECAY_MIDI {
+            0.316 // 10 dB
+        } else if treble {
+            0.1
+        } else {
+            0.01
+        };
         let df = self.df();
         let dur = self.x.len() as f64 / self.sr;
         let mut out = Vec::new();
@@ -479,7 +492,7 @@ impl<'a> Analyzer<'a> {
                 (seg.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / seg.len() as f64).sqrt();
             let r = *reference.get_or_insert(level);
             if level < r * floor {
-                break; // 40 dB (20 dB from C6) below the first slice
+                break; // 40 dB (20 dB from C6, 10 from C7) below the first slice
             }
             let (s, sn) = self.clean_spectrum(t_on + t, secs);
             let (g, gb, parts) = refit(&s, df, f0, b, nmax, 25.0);
@@ -920,6 +933,32 @@ mod tests {
         let (v, source) = a.value(94, true).unwrap();
         assert_eq!(source, ValueSource::Peak);
         assert!((v - 0.5).abs() < 0.3, "{v}");
+    }
+
+    #[test]
+    fn the_top_octave_is_read_at_the_strike() {
+        // B7 at -1.3 c, losing 20 dB in its first quarter second, over the
+        // aftersound the note's strings share, at -3.5 c (B7, 17 Dec. 2026).
+        let target = 4037.49;
+        let (f1, f2) = (
+            target * 2f64.powf(-1.3 / 1200.0),
+            target * 2f64.powf(-3.5 / 1200.0),
+        );
+        let x: Vec<f32> = (0..(3.0 * SR as f64) as usize)
+            .map(|i| {
+                let t = i as f64 / SR as f64 - 0.5;
+                if t < 0.0 {
+                    return 0.0;
+                }
+                let w = std::f64::consts::TAU * t;
+                (0.3 * (w * f1).sin() * (-t / 0.12).exp()
+                    + 0.01 * (w * f2).sin() * (-t / 1.5).exp()) as f32
+            })
+            .collect();
+        let a = analyze_take(&x, SR, 107, target, None).unwrap();
+        let (v, source) = a.value(107, true).unwrap();
+        assert_eq!(source, ValueSource::Peak);
+        assert!((v + 1.3).abs() < 0.4, "{v}");
     }
 
     #[test]
