@@ -176,7 +176,10 @@ impl TakeAnalysis {
     ///   beat, line up;
     /// - below C3 (partial 1 is weak there): the model;
     /// - on a single string whose partial 1 moves more than
-    ///   [`UNSTABLE_SPREAD_CENTS`] over the note: the model;
+    ///   [`UNSTABLE_SPREAD_CENTS`] over the note: the model, below C6 (from
+    ///   C6 up the note lasts a few slices and the model, fitted on them,
+    ///   strays: A#7, 17 Dec. 2026, +1.7 c for a string at +3 and +12 c,
+    ///   whose peaks' median read +7);
     /// - from C6 up, on a single string sounding two pitches: halfway
     ///   between them (which one is the louder changes from strike to
     ///   strike).
@@ -195,7 +198,9 @@ impl TakeAnalysis {
             return model.map(|v| (v, ValueSource::Model));
         }
         match self.peak {
-            Some(peak) if single_string && peak.spread() > UNSTABLE_SPREAD_CENTS => {
+            Some(peak)
+                if single_string && peak.spread() > UNSTABLE_SPREAD_CENTS && midi < TREBLE_MIDI =>
+            {
                 model.map(|v| (v, ValueSource::Model))
             }
             Some(peak) => Some((peak.median, ValueSource::Peak)),
@@ -944,6 +949,34 @@ mod tests {
         assert_ne!(a.value(100, true).unwrap().1, ValueSource::TwoPitches);
         let a = analyze_take(&take(0.7), SR, 100, target, None).unwrap();
         assert_ne!(a.value(100, false).unwrap().1, ValueSource::TwoPitches);
+    }
+
+    #[test]
+    fn a_wavering_treble_string_keeps_its_peaks_median() {
+        // A#7, 17 Dec. 2026: peaks +2.7 to +11.2 c (median +7.0), the model
+        // strayed to +1.7.
+        let stats = |median, p10, p90| SeriesStats {
+            n: 3,
+            median,
+            p10,
+            p90,
+            early: Some(median),
+            late: None,
+        };
+        let a = TakeAnalysis {
+            onset_s: 0.5,
+            b: 0.0,
+            p1_model_cents: 12.5,
+            p1_peak_cents: Some(12.5),
+            model: Some(stats(1.7, -1.7, 34.9)),
+            peak: Some(stats(7.0, 2.7, 11.2)),
+            upper: None,
+            beats: None,
+            partials: 1,
+            two_pitches: None,
+        };
+        assert_eq!(a.value(106, true), Some((7.0, ValueSource::Peak)));
+        assert_eq!(a.value(80, true), Some((1.7, ValueSource::Model)));
     }
 
     #[test]

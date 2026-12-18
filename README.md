@@ -429,8 +429,10 @@ The report takes the meter's place:
 ```
 
 A reading may carry a tag, explained in a legend under the report:
-`(estimated)` when the string's pitch wavered during the take and the
-value is worked out from all its partials together; `(overtones)` from C3
+`(estimated)` below C6 when the string's pitch wavered during the take
+and the value is worked out from all its partials together (always in
+the bass; from C6 up, where a note lasts only a few slices and that fit
+strays, a wavering string keeps the median of its peaks); `(overtones)` from C3
 to B4, where the needle and the reading follow partials 2-4; `(two
 pitches, N c apart)` from C6 up, when a single string sounds two close
 pitches at once (false beats, a bridge or string defect): the value is

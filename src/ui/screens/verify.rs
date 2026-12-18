@@ -271,7 +271,7 @@ fn bring(now: f64, aim: f64) -> String {
 const LEGEND: [(ValueSource, &str); 3] = [
     (
         ValueSource::Model,
-        "(estimated): the string's pitch wavered during the take, so it is worked out from all its partials together.",
+        "(estimated): below C6, the string's pitch wavered during the take, so it is worked out from all its partials together (in the bass, always).",
     ),
     (
         ValueSource::Upper,
