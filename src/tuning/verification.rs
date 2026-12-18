@@ -326,6 +326,9 @@ pub enum Reason {
     OffTarget,
     /// Too far from the other strings.
     AwayFromOthers,
+    /// Below C3: the two strings' overtones run apart, the aims split them
+    /// where the unison beats slowest (see [`compromise`]).
+    Overtones,
 }
 
 /// A touch-up to make.
@@ -369,6 +372,10 @@ pub struct Report {
     /// (partial number, cents), what the unison's beats come from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overtone_gaps: Vec<(u8, f64)>,
+    /// With a compromise advised: the unison's fastest beat on partials
+    /// 2-5 now, and at the aims (beats per second).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overtone_beats: Option<(f64, f64)>,
     /// Where the takes were kept, if they were.
     pub recordings: Option<String>,
     /// When it was made.
@@ -419,7 +426,7 @@ impl Report {
                 }
             }
         }
-        let advice = advise(&readings, tolerance);
+        let mut advice = advise(&readings, tolerance);
         // E2, 18 Dec. 2026: strings 0.9 c apart on the needle, the unison
         // beating 5 c: string 1's partials 3-5 ran 3-6 c over string 2's,
         // its partial 2 4 c under. Neither string beat alone.
@@ -434,6 +441,26 @@ impl Report {
                 }
             }
         }
+        let mut overtone_beats = None;
+        if let (Some(c), [r1, r2]) = (compromise(&overtone_gaps, target_hz), &readings[..]) {
+            if r1.string == 1 && r2.string == 2 {
+                let apart = r1.cents - r2.cents + c.shift;
+                let aims = [AIM_CENTS + apart / 2.0, AIM_CENTS - apart / 2.0];
+                advice = [r1, r2]
+                    .iter()
+                    .zip(aims)
+                    .map(|(r, aim)| (r, (aim * 2.0).round() / 2.0))
+                    .filter(|(r, aim)| (r.cents - aim).abs() > 0.5)
+                    .map(|(r, aim)| Advice {
+                        string: r.string,
+                        now: r.cents,
+                        aim,
+                        reason: Reason::Overtones,
+                    })
+                    .collect();
+                overtone_beats = Some((c.now_hz, c.best_hz));
+            }
+        }
         Self {
             note: note.to_string(),
             midi,
@@ -446,6 +473,7 @@ impl Report {
             beats_measurable: midi <= BEATS_MAX_MIDI,
             advice,
             overtone_gaps,
+            overtone_beats,
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -474,6 +502,59 @@ impl Report {
     pub fn is_bass(&self) -> bool {
         self.midi < BASS_MIDI
     }
+}
+
+/// The unison's fastest beat (per second) worth splitting: below that, the
+/// needle's aims stand.
+pub const COMPROMISE_MIN_HZ: f64 = 1.0;
+/// The compromise must bring the fastest beat under this share of it now.
+pub const COMPROMISE_GAIN: f64 = 0.7;
+/// Nor is a shift under this (cents) worth advising.
+pub const COMPROMISE_MIN_SHIFT: f64 = 2.0;
+
+/// Where two strings whose overtones run apart beat slowest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Compromise {
+    /// How much to raise string 1 against string 2 on the needle (cents).
+    pub shift: f64,
+    /// The fastest beat on partials 2-5 now (per second).
+    pub now_hz: f64,
+    /// The same after the shift.
+    pub best_hz: f64,
+}
+
+/// From `gaps` (partial k, string 1 minus string 2 in cents, partials
+/// 2-5) of a note at `f0` Hz: the shift between the strings that makes the
+/// fastest beat (k f0 gap / 1731 per second) slowest, when it is worth it
+/// ([`COMPROMISE_MIN_HZ`], [`COMPROMISE_GAIN`], [`COMPROMISE_MIN_SHIFT`]).
+/// D#2, 18 Dec. 2026: gaps -0.7, -4.1, -7.9, -12.5 c, beats up to 2.8 per
+/// second lined up on the needle, 0.8 with string 1 9 c over string 2.
+pub fn compromise(gaps: &[(u8, f64)], f0: f64) -> Option<Compromise> {
+    if gaps.len() < 3 {
+        return None;
+    }
+    let fastest = |x: f64| {
+        gaps.iter()
+            .map(|&(k, g)| k as f64 * f0 * (g + x).abs() / 1731.2)
+            .fold(0.0, f64::max)
+    };
+    let now_hz = fastest(0.0);
+    let (shift, best_hz) = (-200..=200)
+        .map(|i| i as f64 / 10.0)
+        .map(|x| (x, fastest(x)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    (now_hz > COMPROMISE_MIN_HZ
+        && best_hz < COMPROMISE_GAIN * now_hz
+        && shift.abs() >= COMPROMISE_MIN_SHIFT)
+        .then_some(Compromise {
+            shift,
+            now_hz: round1(now_hz),
+            best_hz: round1(best_hz),
+        })
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
 }
 
 /// Which strings to touch up, and where to bring them.
@@ -1277,6 +1358,21 @@ mod tests {
         assert_eq!(report.advice[0].string, 2);
         assert!(report.unison_cents.is_some());
         assert!(!report.is_ok());
+    }
+
+    #[test]
+    fn strings_whose_overtones_run_apart_are_split_where_the_unison_beats_slowest() {
+        // D#2, 18 Dec. 2026, after tuning to the needle.
+        let gaps = [(2, -0.7), (3, -4.1), (4, -7.9), (5, -12.5)];
+        let c = compromise(&gaps, 77.24).expect("worth a compromise");
+        assert!((c.shift - 9.1).abs() < 0.3, "{c:?}");
+        assert!(c.now_hz > 2.5 && c.best_hz < 1.0, "{c:?}");
+        // F2: small gaps, the needle's aims stand.
+        assert_eq!(
+            compromise(&[(2, -1.7), (3, -0.3), (4, 1.2), (5, 1.5)], 87.3),
+            None
+        );
+        assert_eq!(compromise(&[(2, -0.7), (3, -4.1)], 77.24), None);
     }
 
     #[test]

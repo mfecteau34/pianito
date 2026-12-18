@@ -162,6 +162,10 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
                     Theme::warning(),
                 )
             }
+            Some(Reason::Overtones) => (
+                "overtones apart from the other string's".to_string(),
+                Theme::warning(),
+            ),
             None => ("ok".to_string(), Theme::in_tune()),
         };
         lines.push(Line::from(vec![
@@ -215,10 +219,11 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         };
         lines.push(Line::from(Span::styled(
             format!(
-                "Touch up the {}: {}{}.",
+                "Touch up the {}: {}{}{}.",
                 which,
                 bring(a.now, a.aim),
-                swings(report, a.string)
+                swings(report, a.string),
+                by_ear(report, a.string)
             ),
             Theme::warning().add_modifier(Modifier::BOLD),
         )));
@@ -239,20 +244,31 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             "The unison beats although each string reads close: listen, and touch up if needed."
         };
         lines.push(Line::from(Span::styled(text, Theme::warning())));
-        if report.is_bass() && !report.overtone_gaps.is_empty() {
-            let gaps: Vec<String> = report
-                .overtone_gaps
-                .iter()
-                .map(|(k, c)| format!("partial {k} {c:+.1} c"))
-                .collect();
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "Left string's overtones against the right one's: {}.",
-                    gaps.join(", ")
-                ),
-                Theme::muted(),
-            )));
-        }
+    }
+    if let Some((now, best)) = report.overtone_beats {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "The two strings' overtones run apart: lined up on the needle, the unison beats up to {now:.1} times a second; at these aims, about {best:.1}. The needle is only a guide here: finish by ear, where the unison beats slowest."
+            ),
+            Theme::warning(),
+        )));
+    }
+    if report.is_bass()
+        && !report.overtone_gaps.is_empty()
+        && (report.overtone_beats.is_some() || (report.advice.is_empty() && report.unison_beats()))
+    {
+        let gaps: Vec<String> = report
+            .overtone_gaps
+            .iter()
+            .map(|(k, c)| format!("partial {k} {c:+.1} c"))
+            .collect();
+        lines.push(Line::from(Span::styled(
+            format!(
+                "Left string's overtones against the right one's: {}.",
+                gaps.join(", ")
+            ),
+            Theme::muted(),
+        )));
     }
     if !report.advice.is_empty()
         && report.strings > 1
@@ -295,6 +311,19 @@ fn swings(report: &Report, string: u8) -> &'static str {
         .any(|r| r.string == string && r.source == ValueSource::TwoPitches)
     {
         " (it sounds two pitches: the needle swings between two values, aim their middle)"
+    } else {
+        ""
+    }
+}
+
+/// For a string moved to split two strings' overtones: finish by ear.
+fn by_ear(report: &Report, string: u8) -> &'static str {
+    if report
+        .advice
+        .iter()
+        .any(|a| a.string == string && a.reason == Reason::Overtones)
+    {
+        ", then play both strings and stop where the unison beats slowest"
     } else {
         ""
     }
@@ -365,10 +394,11 @@ pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
     };
     match report.and_then(|r| r.advice.iter().find(|a| a.string == n)) {
         Some(a) => format!(
-            "Touch-up: {}, {}{}, then [Space] verifies again",
+            "Touch-up: {}, {}{}{}, then [Space] verifies again",
             which,
             bring(a.now, a.aim),
-            report.map_or("", |r| swings(r, n))
+            report.map_or("", |r| swings(r, n)),
+            report.map_or("", |r| by_ear(r, n))
         ),
         None => format!("Touch-up: {}, then [Space] verifies again", which),
     }
@@ -412,6 +442,7 @@ mod tests {
             beats_measurable: false,
             advice,
             overtone_gaps: vec![],
+            overtone_beats: None,
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -502,6 +533,44 @@ mod tests {
         let t = lines_of(&r);
         assert!(!t.contains("overtones don't line up"), "{t}");
         assert!(t.contains("listen, and touch up"), "{t}");
+    }
+
+    #[test]
+    fn a_compromise_says_to_finish_by_ear() {
+        let mut r = report(vec![
+            Advice {
+                string: 1,
+                now: 0.3,
+                aim: 5.0,
+                reason: Reason::Overtones,
+            },
+            Advice {
+                string: 2,
+                now: 0.9,
+                aim: -4.0,
+                reason: Reason::Overtones,
+            },
+        ]);
+        r.midi = 39;
+        r.strings = 2;
+        r.readings.truncate(2);
+        r.unison_cents = None;
+        r.unison_gap = Some(13.0);
+        r.beats_measurable = true;
+        r.overtone_gaps = vec![(2, -0.7), (3, -4.1), (4, -7.9), (5, -12.5)];
+        r.overtone_beats = Some((2.8, 0.8));
+        let t = lines_of(&r);
+        assert!(t.contains("overtones apart from the other string's"), "{t}");
+        assert!(t.contains("bring it up to about +5.0 c"), "{t}");
+        assert!(t.contains("bring it down to about -4.0 c"), "{t}");
+        assert!(t.contains("stop where the unison beats slowest"), "{t}");
+        assert!(
+            t.contains("beats up to 2.8 times a second; at these aims, about 0.8"),
+            "{t}"
+        );
+        assert!(t.contains("partial 5 -12.5 c"), "{t}");
+        assert!(!t.contains("it can stay"), "{t}");
+        assert!(touch_up_hint(2, Some(&r), 2).contains("unison beats slowest"));
     }
 
     #[test]

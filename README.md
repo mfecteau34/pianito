@@ -432,15 +432,25 @@ together), `beats N c, fine` (at most 1 c) or `beats N c`. No beats says
 nothing about the pitch, only the strings' lines do; when a string is to
 be touched up, the report says so. Below C3 the unison has no pitch of
 its own (its stiff-string fit strays like the strings'), the note's
-value is the strings' mean. When the unison beats while the needle reads
-the strings together, the report says their overtones don't line up (no
-string beat alone on partials 2-5 in the takes from E2 to B2: the beats
-come from the strings differing) and lists, partial by partial, the left
-string's overtones against the right one's (E2: partial 2 -3.9 c,
-partials 3-5 +4.8 to +6.2 c): no peg position lines them all up, the
-note can stay. Measured on each string alone, these gaps don't always
-make the unison beat (strings sounding together can pull each other in),
-so they are shown only when it does.
+value is the strings' mean. Below C3 each of partials 2-5 counts its own
+beat: two strings of different stiffness, together on the needle, beat
+at a different gap on each partial (D#2: 4.4, 7.9, 13.0 and 15.0 c on
+partials 3-6), which the grouping used higher up (two partials at the
+same gap) missed entirely. No string beat alone on partials 2-5 in the
+takes from D#2 to B2: such beats come from the strings differing, and
+match the gaps measured on each string alone.
+
+From those gaps (the left string's partials 2-5 against the right
+one's), when lined up on the needle the unison's fastest beat is over
+once a second and moving the strings apart brings it down by at least
+30 % (a shift of 2 c or more), the report advises that compromise: two
+aims on the needle around the target, split where the fastest beat is
+slowest, with the beats per second now and at the aims, the gaps
+partial by partial, and a reminder to finish by ear where the unison
+beats slowest (D#2: +5.0 / -4.0, from 2.8 beats a second to 0.8).
+Otherwise, a unison that beats while the needle reads the strings
+together is reported as overtones that don't line up, with the same
+gaps: the note can stay.
 
 The report takes the meter's place:
 

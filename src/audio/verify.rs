@@ -108,7 +108,8 @@ pub struct Beats {
     /// Gaps between two strings (cents), widest first: one per group of
     /// partials beating at the same rate.
     pub gaps_cents: Vec<f64>,
-    /// The same from partials 2-5 only. Partial 1 (pulled by the bridge)
+    /// The same from partials 2-5 only (below C3, each partial's own gap,
+    /// see [`Analyzer::beats`]). Partial 1 (pulled by the bridge)
     /// and the high partials beat on a single string too (a mute letting a
     /// neighbour ring, the string's two planes of vibration): partials
     /// 2-5 are the ones that tell strings apart.
@@ -447,7 +448,7 @@ impl<'a> Analyzer<'a> {
             .filter_map(|r| r.3.map(|p| (r.0, p)))
             .collect();
         let beats = if midi >= 35 {
-            self.beats(t_on, fit_f0, fit_b, nmax)
+            self.beats(t_on, fit_f0, fit_b, nmax, midi < BASS_MIDI)
         } else {
             None
         };
@@ -605,7 +606,11 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Beat rate of each partial's envelope -> gaps between unison strings.
-    fn beats(&mut self, t_on: f64, f0: f64, b: f64, nmax: usize) -> Option<Beats> {
+    /// `each`: partials 2-5 are kept one by one, not only when two beat
+    /// at the same gap (below C3, where a unison's two strings can have
+    /// overtones that run apart: D#2, 18 Dec. 2026, partials 3-6 beat at
+    /// 4.4, 7.9, 13.0 and 15.0 c and the grouping kept none).
+    fn beats(&mut self, t_on: f64, f0: f64, b: f64, nmax: usize, each: bool) -> Option<Beats> {
         let start = (((t_on + 0.3) * self.sr) as usize).min(self.x.len());
         let end = (start + (12.0 * self.sr) as usize).min(self.x.len());
         let seg = &self.x[start..end];
@@ -710,7 +715,14 @@ impl<'a> Analyzer<'a> {
             found.push((n, 1731.2 * beat / fnn));
         }
         let gaps = group_gaps(found.iter().map(|f| f.1));
-        let upper_gaps = group_gaps(found.iter().filter(|f| (2..=5).contains(&f.0)).map(|f| f.1));
+        let upper = found.iter().filter(|f| (2..=5).contains(&f.0)).map(|f| f.1);
+        let upper_gaps = if each {
+            let mut g: Vec<f64> = upper.map(round2).collect();
+            g.sort_by(|a, b| b.total_cmp(a));
+            g
+        } else {
+            group_gaps(upper)
+        };
         let limit = 1731.2 * BEAT_PERIODS / (len as f64 / self.sr) / (nmax.min(8) as f64 * f0);
         Some(Beats {
             gaps_cents: gaps,
@@ -1097,6 +1109,39 @@ mod tests {
         // Above C3 the needle isn't run.
         let x = string(220.0, 2e-4, 3.0, None);
         assert_eq!(analyze_take(&x, SR, 57, 220.0, None).unwrap().needle, None);
+    }
+
+    #[test]
+    fn a_bass_unison_whose_overtones_run_apart_still_beats() {
+        // D#2, 18 Dec. 2026: two strings of different stiffness, together
+        // on partial 1, beat at a different gap on each partial; the
+        // grouping (two partials at the same gap) kept none.
+        let f0 = 78.0;
+        let n = 12 * SR as usize;
+        let strike = SR as usize / 2;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                if i < strike {
+                    return 0.0;
+                }
+                let t = (i - strike) as f64 / SR as f64;
+                let mut v = 0.0;
+                for b in [1e-4, 6e-4] {
+                    for k in 1..=8 {
+                        let kf = k as f64;
+                        let fk = kf * f0 * (1.0 + b * kf * kf).sqrt() / (1.0 + b).sqrt();
+                        v += (std::f64::consts::TAU * fk * t).sin() / kf;
+                    }
+                }
+                (0.1 * v * (-t / 4.0).exp()) as f32
+            })
+            .collect();
+        let a = analyze_take(&x, SR, 39, f0, None).unwrap();
+        let beats = a.beats.unwrap();
+        // Partial k: 1731 * 5e-4 * (k^2 - 1) / 2 c, 10.4 c on partial 5.
+        let widest = beats.widest_upper().expect("the unison beats");
+        assert!(widest > 6.0, "{beats:?}");
+        assert!(beats.upper_gaps_cents.len() >= 2, "{beats:?}");
     }
 
     #[test]
