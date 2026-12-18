@@ -419,7 +419,10 @@ slice until the note fades and the medians are kept; the unison's partials
 strings (partial 1 and the high partials beat on a single string too).
 Between C3 and B4, as the needle there, a string is read by partials 2 and
 up (partial 1 often sits off them, pulled by the bridge); elsewhere by
-partial 1's own peak (the stiff-string model in the bass). On 178 recorded
+partial 1's own peak (the stiff-string model in the bass: a wound string
+whose partials stray from that model can read several cents off the
+needle, so below C3 a touch-up comes with a reminder that a string the
+needle reads in tolerance, in a unison that doesn't beat, can stay). On 178 recorded
 takes it gives the same values as the independent field-test analyzer it
 was ported from, to 0.01 c.
 

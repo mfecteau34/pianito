@@ -242,6 +242,16 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             "Bass note: partial 1 is weak here, the reading is less certain.",
             Theme::muted(),
         )));
+        // A2, 17 Dec. 2026: string 2's partials 3 and 5 sat 5-10 c over the
+        // rest, the model read +4.8 c, the needle +0.6 c, and the unison
+        // showed no beat. Too few bass takes yet to tell such a string
+        // from the reading.
+        if !report.advice.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "A wound string's partials can be irregular: if the needle reads it in tolerance and the unison doesn't beat, it can stay.",
+                Theme::muted(),
+            )));
+        }
     }
     if let Some(folder) = &report.recordings {
         lines.push(Line::from(Span::styled(
@@ -407,6 +417,32 @@ mod tests {
         let t = text(&panel(&v, &recorder));
         assert!(t.contains("Strike!"), "{t}");
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
+    }
+
+    #[test]
+    fn a_bass_touch_up_says_the_needle_may_disagree() {
+        let mut r = report(vec![Advice {
+            string: 2,
+            now: 4.8,
+            aim: 0.5,
+            reason: Reason::OffTarget,
+        }]);
+        r.midi = 45;
+        let mut lines = Vec::new();
+        report_lines(&r, &mut lines);
+        let t = text(&VerifyPanel {
+            lines,
+            help: String::new(),
+        });
+        assert!(t.contains("partials can be irregular"), "{t}");
+        r.advice.clear();
+        let mut lines = Vec::new();
+        report_lines(&r, &mut lines);
+        let t = text(&VerifyPanel {
+            lines,
+            help: String::new(),
+        });
+        assert!(!t.contains("partials can be irregular"), "{t}");
     }
 
     #[test]
