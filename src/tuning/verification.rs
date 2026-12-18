@@ -283,11 +283,16 @@ fn heard_offset(x: &[f32], sample_rate: u32, midi: u8, strike: f64) -> Option<i3
             if fh >= sr / 2.0 - 50.0 {
                 break;
             }
+            // Half the 10 c step around each candidate: up high a partial's
+            // line is narrower than the step (A#7: 1 Hz for 22 Hz), and a
+            // string between two candidates was missed, leaving the score
+            // to noise (-180 c for a string at +2).
             let i = (fh / df) as usize;
-            if i < 2 || i + 3 > s.len() {
+            let w = 2usize.max((fh * (2f64.powf(5.0 / 1200.0) - 1.0) / df) as usize);
+            if i < w || i + w + 1 > s.len() {
                 break;
             }
-            let m = s[i - 2..i + 3].iter().cloned().fold(0.0, f64::max);
+            let m = s[i - w..i + w + 1].iter().cloned().fold(0.0, f64::max);
             score += (m + 1e-9).ln();
         }
         if score > best.0 {
@@ -1097,6 +1102,31 @@ mod tests {
             *v = note + hiss;
         }
         let p = check_take(&x, sr, 103);
+        assert!(
+            !p.iter().any(|p| matches!(p, TakeProblem::WrongNote(_))),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_string_between_two_candidates_is_still_heard() {
+        // A#7 (17 Dec. 2026): its stretched target sits 34 c over equal
+        // temperament; a string at +2 c from it falls between the 30 and
+        // 40 c candidates, whose 1 Hz-wide lines missed it.
+        let sr = 44_100u32;
+        let f = 3803.48 * 2f32.powf(1.7 / 1200.0);
+        let mut x = vec![0.0f32; sr as usize * 3];
+        for (i, v) in x.iter_mut().enumerate() {
+            let hiss = 0.003 * (((i * 7919) % 1000) as f32 / 500.0 - 1.0);
+            let t = i as f32 / sr as f32 - 0.5;
+            let note = if t < 0.0 {
+                0.0
+            } else {
+                0.3 * (std::f32::consts::TAU * f * t).sin() * (-t * 4.0).exp()
+            };
+            *v = note + hiss;
+        }
+        let p = check_take(&x, sr, 106);
         assert!(
             !p.iter().any(|p| matches!(p, TakeProblem::WrongNote(_))),
             "{p:?}"
