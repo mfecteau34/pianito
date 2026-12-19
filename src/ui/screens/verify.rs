@@ -291,7 +291,11 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Theme::muted(),
         )));
     }
-    if report.advice.is_empty() && report.unison_beats() && report.overtone_beats.is_none() {
+    if report.advice.is_empty()
+        && report.unison_beats()
+        && report.overtone_beats.is_none()
+        && report.overtone_agree.is_none()
+    {
         // E2 to B2, Dec. 2026: no string beat alone on partials 2-5; the
         // unison's beats (1.4 to 5 c) came from overtones that don't line
         // up between the two strings, the needle reading them together.
@@ -315,6 +319,14 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
                 "The two strings' overtones run apart: lined up on the needle, the unison beats up to {now:.1} times a second; at these aims, about {best:.1}. The needle is only a guide here: finish by ear, where the unison beats slowest."
             ),
             Theme::warning(),
+        )));
+    }
+    if let Some((hz, k)) = report.overtone_agree {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "The two strings' overtones agree: lined up on the needle, the unison beats at most {hz:.1} times a second (partial {k}). No compromise needed."
+            ),
+            Theme::in_tune(),
         )));
     }
     if report.is_bass()
@@ -553,6 +565,7 @@ mod tests {
             advice,
             overtone_gaps: vec![],
             overtone_beats: None,
+            overtone_agree: None,
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -714,6 +727,26 @@ mod tests {
         assert!(t.contains("It can stay"), "{t}");
         assert!(!t.contains("the needle reads the strings together"), "{t}");
         assert!(t.contains("partial 2 +8.5 c"), "{t}");
+    }
+
+    #[test]
+    fn overtones_that_agree_are_told_so() {
+        // C#2, 19 Dec. 2026, 08h03.
+        let mut r = report(vec![]);
+        r.midi = 37;
+        r.strings = 2;
+        r.readings.truncate(2);
+        r.unison_cents = None;
+        r.unison_gap = Some(5.5);
+        r.beats_measurable = true;
+        r.overtone_gaps = vec![(2, -0.3), (3, 0.7), (4, -2.1), (5, -5.3)];
+        r.overtone_agree = Some((0.9, 5));
+        let t = lines_of(&r);
+        assert!(
+            t.contains("The two strings' overtones agree: lined up on the needle, the unison beats at most 0.9 times a second (partial 5). No compromise needed."),
+            "{t}"
+        );
+        assert!(!t.contains("no peg position"), "{t}");
     }
 
     #[test]

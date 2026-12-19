@@ -384,6 +384,12 @@ pub struct Report {
     /// at the aims (beats per second).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overtone_beats: Option<(f64, f64)>,
+    /// Below C3, two strings, no compromise: the unison's fastest beat on
+    /// partials 2-5 with the strings lined up on the needle (per second,
+    /// partial number), when under [`COMPROMISE_MIN_HZ`]: the overtones
+    /// agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overtone_agree: Option<(f64, u8)>,
     /// Where the takes were kept, if they were.
     pub recordings: Option<String>,
     /// When it was made.
@@ -462,6 +468,14 @@ impl Report {
             advice = a;
             overtone_beats = Some(beats);
         }
+        // C#2, 19 Dec. 2026: p2-p4 within 2 c, p5 5 c apart: 0.95 beat a
+        // second lined up, no compromise, and the report said nothing of it.
+        let overtone_agree = overtone_beats
+            .is_none()
+            .then(|| lined_up_fastest(&readings, &overtone_gaps, target_hz))
+            .flatten()
+            .filter(|&(hz, _)| hz <= COMPROMISE_MIN_HZ)
+            .map(|(hz, k)| (round1(hz), k));
         Self {
             note: note.to_string(),
             midi,
@@ -477,6 +491,7 @@ impl Report {
             advice,
             overtone_gaps,
             overtone_beats,
+            overtone_agree,
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -594,6 +609,24 @@ pub fn compromise_advice(
         })
         .collect();
     Some((advice, (c.now_hz, c.best_hz)))
+}
+
+/// The unison's fastest beat on partials 2-5 (per second, and its partial) for two strings lined up on the needle, from `gaps`
+/// (partial k, string 1 minus string 2 in cents); `None` without enough
+/// partials.
+pub fn lined_up_fastest(
+    readings: &[StringReading],
+    gaps: &[(u8, f64)],
+    target_hz: f64,
+) -> Option<(f64, u8)> {
+    let [r1, r2] = readings else { return None };
+    if (r1.string, r2.string) != (1, 2) || gaps.len() < 3 {
+        return None;
+    }
+    let d = r1.cents - r2.cents;
+    gaps.iter()
+        .map(|&(k, g)| (k as f64 * target_hz * (g - d).abs() / 1731.2, k))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// Which strings to touch up, and where to bring them.
@@ -1397,6 +1430,17 @@ mod tests {
         assert_eq!(report.advice[0].string, 2);
         assert!(report.unison_cents.is_some());
         assert!(!report.is_ok());
+    }
+
+    #[test]
+    fn overtones_that_agree_give_their_fastest_beat_lined_up() {
+        // C#2, 19 Dec. 2026, 08h03: p5 5 c apart, 0.95 beat a second.
+        let readings = [reading(1, -7.92), reading(2, -7.39)];
+        let gaps = [(2, -0.3), (3, 0.7), (4, -2.1), (5, -5.3)];
+        let (hz, k) = lined_up_fastest(&readings, &gaps, 68.757).expect("a beat");
+        assert_eq!(k, 5);
+        assert!((hz - 0.95).abs() < 0.01, "{hz}");
+        assert!(compromise_advice(&readings, &gaps, 68.757).is_none());
     }
 
     #[test]

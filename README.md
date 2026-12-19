@@ -469,6 +469,9 @@ status line while tuning (a status line too long for the bottom
 border takes the rows above it), so both strings can be brought there before
 verifying again ([Space], then the other string's number on that
 verification's first screen).
+When the fastest beat lined up on the needle is once a second or less,
+the report says the overtones agree, with that beat and its partial: no
+compromise needed, the needle's aims stand (C#2: 0.9 a second, partial 5).
 Otherwise, a unison that beats while the needle reads the strings
 together is reported as overtones that don't line up, with the same
 gaps: the note can stay.
