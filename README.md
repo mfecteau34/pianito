@@ -450,7 +450,11 @@ partial by partial, and a reminder to finish by ear where the unison
 beats slowest (D#2: +5.0 / -4.0, from 2.8 beats a second to 0.8). The
 compromise is judged from the strings lined up on the needle, so strings
 already there (within 1 c of their aims) are told they can stay rather
-than sent back to the target.
+than sent back to the target. The needle's target stays the curve's: the aims are read off
+it. Picking a string from such a report (1 or 2) keeps both aims on the
+status line while tuning, so both strings can be brought there before
+verifying again ([Space], then the other string's number on that
+verification's first screen).
 Otherwise, a unison that beats while the needle reads the strings
 together is reported as overtones that don't line up, with the same
 gaps: the note can stay.

@@ -323,6 +323,37 @@ fn swings(report: &Report, string: u8) -> &'static str {
     }
 }
 
+/// The touch-up line during a compromise: both strings' aims at once, so
+/// both can be tuned before verifying again; the needle's target stays the
+/// curve's, the aims are read off it.
+fn compromise_hint(strings: u8, report: &Report, which: &str, n: u8) -> String {
+    let aims: Vec<String> = report
+        .advice
+        .iter()
+        .map(|a| format!("{} string {:+.1} c", string_name(a.string, strings), a.aim))
+        .collect();
+    let others: Vec<String> = report
+        .advice
+        .iter()
+        .filter(|a| a.string != n)
+        .map(|a| a.string.to_string())
+        .collect();
+    let next = if others.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (on its first screen, {} for the other string)",
+            others.join(" or ")
+        )
+    };
+    format!(
+        "Compromise from the verification: {} on the needle (its target doesn't change). Now {}; then play both strings and stop where the unison beats slowest. [Space] verifies again{}",
+        aims.join(", "),
+        which,
+        next
+    )
+}
+
 /// For a string moved to split two strings' overtones: finish by ear.
 fn by_ear(report: &Report, string: u8) -> &'static str {
     if report
@@ -399,6 +430,9 @@ pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
     } else {
         "the note".to_string()
     };
+    if let Some(r) = report.filter(|r| r.advice.iter().any(|a| a.reason == Reason::Overtones)) {
+        return compromise_hint(strings, r, &which, n);
+    }
     match report.and_then(|r| r.advice.iter().find(|a| a.string == n)) {
         Some(a) => format!(
             "Touch-up: {}, {}{}{}, then [Space] verifies again",
@@ -577,7 +611,22 @@ mod tests {
         );
         assert!(t.contains("partial 5 -12.5 c"), "{t}");
         assert!(!t.contains("it can stay"), "{t}");
-        assert!(touch_up_hint(2, Some(&r), 2).contains("unison beats slowest"));
+        let hint = touch_up_hint(2, Some(&r), 2);
+        assert!(
+            hint.contains("Compromise from the verification: left string +5.0 c, right string -4.0 c on the needle (its target doesn't change)"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("Now the right string alone (mute the others)"),
+            "{hint}"
+        );
+        assert!(hint.contains("unison beats slowest"), "{hint}");
+        assert!(hint.contains("1 for the other string"), "{hint}");
+        // Only one string to move: no other string to pick.
+        r.advice.remove(1);
+        let hint = touch_up_hint(2, Some(&r), 1);
+        assert!(hint.contains("left string +5.0 c on the needle"), "{hint}");
+        assert!(!hint.contains("for the other string"), "{hint}");
     }
 
     #[test]
