@@ -31,6 +31,11 @@ use serde::{Deserialize, Serialize};
 const FFT_LEN: usize = 1 << 20;
 /// Beat periods a partial must last for its rate to count.
 const BEAT_PERIODS: f64 = 2.5;
+/// A beat swinging a partial's envelope less than this is not taken.
+const BEAT_DEPTH: f64 = 0.15;
+/// Below C3, a beat from this swing up to [`BEAT_DEPTH`] is reported as
+/// faint.
+const FAINT_DEPTH: f64 = 0.05;
 /// Partial 1's p10-p90 spread (cents) beyond which a single string's
 /// partial 1 is too unstable to read its peak: the model value is used.
 /// Stable strings measured 1.3-3.0 c, unstable ones 4.4-4.7 c.
@@ -116,6 +121,11 @@ pub struct Beats {
     pub upper_gaps_cents: Vec<f64>,
     /// The smallest gap this take could show (slower beats don't fit).
     pub limit_cents: f64,
+    /// Below C3: partials 2-5 whose beat swings the sound only
+    /// [`FAINT_DEPTH`] to [`BEAT_DEPTH`] (gaps, widest first). The beat is
+    /// there, how clearly depends on the strike (D2, 18 Dec. 2026: the
+    /// same 6.5-6.9 c on partial 5 swung 56 % at 18h14, 9 % at 21h07).
+    pub faint_upper_cents: Vec<f64>,
 }
 
 impl Beats {
@@ -634,6 +644,7 @@ impl<'a> Analyzer<'a> {
         let bw = (f0 / 3.0).min(12.0);
         let step = (self.sr as usize) / 100;
         let mut found: Vec<(usize, f64)> = Vec::new(); // (n, cents)
+        let mut faint: Vec<f64> = Vec::new();
         for n in 1..=nmax.min(8) {
             let nf = n as f64;
             let fnn = nf * f0 * (1.0 + b * nf * nf).sqrt();
@@ -709,8 +720,12 @@ impl<'a> Analyzer<'a> {
                 ss += v * ph.sin();
             }
             let depth = 2.0 * (sc / m as f64).hypot(ss / m as f64);
-            if depth < 0.15 {
-                continue; // ~15 % swing: below that, no clear beat
+            if depth < BEAT_DEPTH {
+                // ~15 % swing: below that, no clear beat
+                if each && depth >= FAINT_DEPTH && (2..=5).contains(&n) {
+                    faint.push(round2(1731.2 * beat / fnn));
+                }
+                continue;
             }
             found.push((n, 1731.2 * beat / fnn));
         }
@@ -728,6 +743,10 @@ impl<'a> Analyzer<'a> {
             gaps_cents: gaps,
             upper_gaps_cents: upper_gaps,
             limit_cents: round2(limit),
+            faint_upper_cents: {
+                faint.sort_by(|a, b| b.total_cmp(a));
+                faint
+            },
         })
     }
 }
@@ -1142,6 +1161,60 @@ mod tests {
         let widest = beats.widest_upper().expect("the unison beats");
         assert!(widest > 6.0, "{beats:?}");
         assert!(beats.upper_gaps_cents.len() >= 2, "{beats:?}");
+    }
+
+    #[test]
+    fn a_faint_bass_beat_is_kept_apart() {
+        // D2, 18 Dec. 2026: one string's partial 5 6.5 c over the other's,
+        // the beat swinging 56 % on one strike, 9 % on the next.
+        let unison = |p5_second: f64| -> Vec<f32> {
+            let f0 = 73.4;
+            let n = 14 * SR as usize;
+            let strike = SR as usize / 2;
+            (0..n)
+                .map(|i| {
+                    if i < strike {
+                        return 0.0;
+                    }
+                    let t = (i - strike) as f64 / SR as f64;
+                    let mut v = 0.0;
+                    for k in 1..=8 {
+                        let kf = k as f64;
+                        let fk = kf * f0;
+                        // String 1, then string 2: partial 5 off and
+                        // weaker by `p5_second`.
+                        v += (std::f64::consts::TAU * fk * t).sin() / kf;
+                        let (f2, a2) = if k == 5 {
+                            (fk * 2f64.powf(6.5 / 1200.0), p5_second)
+                        } else {
+                            (fk, 1.0)
+                        };
+                        v += a2 * (std::f64::consts::TAU * f2 * t).sin() / kf;
+                    }
+                    (0.1 * v * (-t / 5.0).exp()) as f32
+                })
+                .collect()
+        };
+        let clear = analyze_take(&unison(1.0), SR, 38, 73.4, None)
+            .unwrap()
+            .beats
+            .unwrap();
+        assert!(
+            clear.widest_upper().is_some_and(|g| (g - 6.5).abs() < 1.0),
+            "{clear:?}"
+        );
+        let faint = analyze_take(&unison(0.12), SR, 38, 73.4, None)
+            .unwrap()
+            .beats
+            .unwrap();
+        assert_eq!(faint.widest_upper(), None, "{faint:?}");
+        assert!(
+            faint
+                .faint_upper_cents
+                .first()
+                .is_some_and(|g| (g - 6.5).abs() < 1.0),
+            "{faint:?}"
+        );
     }
 
     #[test]

@@ -394,6 +394,10 @@ takes, shown step by step in its place:
    "Strike!" once 0.35 s of room is heard; struck sooner, it says so
    (`R` restarts the take). A key click or a room noise isn't taken for a
    strike: it must stand 25 dB over the room and last 20 ms.
+   Before `Space`, a line says which key the microphone hears, with a
+   bar for how clearly: strike the key to check it is the right one
+   ("Heard G3: the right key (+3 c)", or "Heard G#3, not G3: check the
+   key"; keys up to two semitones away are told apart).
 2. The same for each other string (move the mutes as asked), then, up to
    A5, the unison with every mute removed. Above A5 its beats are too fast
    to measure, so it is not recorded: the strings' mean gives the note's
@@ -436,7 +440,10 @@ value is the strings' mean. Below C3 each of partials 2-5 counts its own
 beat: two strings of different stiffness, together on the needle, beat
 at a different gap on each partial (D#2: 4.4, 7.9, 13.0 and 15.0 c on
 partials 3-6), which the grouping used higher up (two partials at the
-same gap) missed entirely. No string beat alone on partials 2-5 in the
+same gap) missed entirely. A beat swinging the partial's sound by 5 to 15 % is
+shown as `faint beats N c`: it is there, but how clearly depends on the
+strike (D2: the same 6.5-6.9 c on partial 5 swung 56 % on one strike,
+9 % on a harder one). No string beat alone on partials 2-5 in the
 takes from D#2 to B2: such beats come from the strings differing, and
 match the gaps measured on each string alone.
 
@@ -452,7 +459,8 @@ compromise is judged from the strings lined up on the needle, so strings
 already there (within 1 c of their aims) are told they can stay rather
 than sent back to the target. The needle's target stays the curve's: the aims are read off
 it. Picking a string from such a report (1 or 2) keeps both aims on the
-status line while tuning, so both strings can be brought there before
+status line while tuning (a status line too long for the bottom
+border takes the rows above it), so both strings can be brought there before
 verifying again ([Space], then the other string's number on that
 verification's first screen).
 Otherwise, a unison that beats while the needle reads the strings

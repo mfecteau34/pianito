@@ -15,8 +15,60 @@ use crate::tuning::verification::{
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
 
-/// The panel for `v` as it stands (`recorder`: for the time left).
-pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
+/// What the microphone hears while a take waits for [Space]: the last
+/// confident reading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heard {
+    /// Cents from the note's target.
+    pub cents: f32,
+    /// The detection's confidence (0-1).
+    pub confidence: f32,
+}
+
+/// Before [Space]: strike the key to check it is the one expected, as the
+/// tuning screen's first step shows (a key next to it reads a semitone or
+/// two off; the detector looks two semitones around the target).
+fn heard_lines(v: &Verification, heard: Option<Heard>, lines: &mut Vec<Line<'static>>) {
+    lines.push(Line::from(""));
+    let Some(h) = heard else {
+        lines.push(Line::from(Span::styled(
+            format!("Check the key: strike {} once, nothing heard yet.", v.note),
+            Theme::muted(),
+        )));
+        return;
+    };
+    let steps = (h.cents / 100.0).round() as i32;
+    let bar = {
+        let n = (h.confidence.clamp(0.0, 1.0) * 12.0).round() as usize;
+        format!("{}{}", "█".repeat(n), "░".repeat(12 - n))
+    };
+    if steps == 0 {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("Heard {}: the right key ({:+.0} c)  ", v.note, h.cents),
+                Theme::in_tune(),
+            ),
+            Span::styled(bar, Theme::accent()),
+        ]));
+    } else {
+        let midi = (v.midi as i32 + steps).clamp(21, 108) as u8;
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(
+                    "Heard {}, not {}: check the key  ",
+                    crate::tuning::pitch_advice::note_name(midi),
+                    v.note
+                ),
+                Theme::warning().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(bar, Theme::muted()),
+        ]));
+    }
+}
+
+/// The panel for `v` as it stands (`recorder`: for the time left; `heard`:
+/// what the microphone hears, shown before [Space]).
+pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> VerifyPanel {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let title = |text: String| Line::from(Span::styled(text, Theme::title()));
     let current = v.current();
@@ -43,6 +95,7 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
             if current.is_some_and(|(_, i, _)| i == 1) {
                 lines.push(Line::from(Span::styled(FIRST_TAKE_HINT, Theme::muted())));
             }
+            heard_lines(v, heard, &mut lines);
             format!(
                 "[Space] Record  {}[B] Previous take  [S] Skip verifying  [Esc] Back to tuning",
                 tune
@@ -83,6 +136,7 @@ pub fn panel(v: &Verification, recorder: &Recorder) -> VerifyPanel {
                     Theme::warning(),
                 )));
             }
+            heard_lines(v, heard, &mut lines);
             format!("[Space] Record it again  {}[G] Keep it anyway  [B] Previous take  [Esc] Back to tuning", tune)
         }
         Phase::Analyzing => {
@@ -181,7 +235,10 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
                 (format!("beats {:.1} c", g), Theme::warning())
             }
             Some(g) => (format!("beats {:.1} c, fine", g), Theme::in_tune()),
-            None => ("no beats".to_string(), Theme::in_tune()),
+            None => match report.unison_faint {
+                Some(f) => (format!("faint beats {:.1} c", f), Theme::muted()),
+                None => ("no beats".to_string(), Theme::in_tune()),
+            },
         };
         // Below C3 the unison has no pitch of its own (see Report::build).
         let value = match report.unison_cents {
@@ -281,6 +338,8 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         && report.strings > 1
         && report.beats_measurable
         && !report.unison_beats()
+        && report.unison_faint.is_none()
+        && !report.advice.iter().any(|a| a.reason == Reason::Overtones)
     {
         lines.push(Line::from(Span::styled(
             "No beats in the unison only means the strings sound together, not that they are at the target: the strings' lines tell that.",
@@ -347,7 +406,7 @@ fn compromise_hint(strings: u8, report: &Report, which: &str, n: u8) -> String {
         )
     };
     format!(
-        "Compromise from the verification: {} on the needle (its target doesn't change). Now {}; then play both strings and stop where the unison beats slowest. [Space] verifies again{}",
+        "Compromise: {} on the needle (its target doesn't change). Now {}, then both strings: stop where the unison beats slowest. [Space] verifies again{}",
         aims.join(", "),
         which,
         next
@@ -480,6 +539,7 @@ mod tests {
             readings: vec![r(1, 0.2), r(2, -0.9), r(3, 0.8)],
             unison_cents: Some(0.7),
             unison_gap: Some(0.6),
+            unison_faint: None,
             beats_measurable: false,
             advice,
             overtone_gaps: vec![],
@@ -492,7 +552,7 @@ mod tests {
     #[test]
     fn the_first_take_asks_for_the_left_string_and_space() {
         let v = Verification::new("B5", 83, 989.44, 3, 2.0, 48_000, None);
-        let p = panel(&v, &Recorder::new());
+        let p = panel(&v, &Recorder::new(), None);
         let t = text(&p);
         assert!(
             t.contains("Verify B5 · take 1 of 3"),
@@ -509,12 +569,12 @@ mod tests {
         let mut v = Verification::new("E3", 52, 164.8, 2, 2.0, 48_000, None);
         v.start(&recorder, std::time::Instant::now());
         recorder.push(&vec![0.001f32; 4_800]);
-        let t = text(&panel(&v, &recorder));
+        let t = text(&panel(&v, &recorder, None));
         assert!(t.contains("Listening to the room"), "{t}");
         assert!(!t.contains("Strike!"), "{t}");
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
         recorder.push(&vec![0.001f32; 24_000]);
-        let t = text(&panel(&v, &recorder));
+        let t = text(&panel(&v, &recorder, None));
         assert!(t.contains("Strike!"), "{t}");
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
     }
@@ -613,7 +673,7 @@ mod tests {
         assert!(!t.contains("it can stay"), "{t}");
         let hint = touch_up_hint(2, Some(&r), 2);
         assert!(
-            hint.contains("Compromise from the verification: left string +5.0 c, right string -4.0 c on the needle (its target doesn't change)"),
+            hint.contains("Compromise: left string +5.0 c, right string -4.0 c on the needle (its target doesn't change)"),
             "{hint}"
         );
         assert!(
@@ -645,6 +705,33 @@ mod tests {
         assert!(t.contains("It can stay"), "{t}");
         assert!(!t.contains("the needle reads the strings together"), "{t}");
         assert!(t.contains("partial 2 +8.5 c"), "{t}");
+    }
+
+    #[test]
+    fn a_faint_bass_beat_is_shown_as_such() {
+        // D2, 18 Dec. 2026, 21h07: 6.5 c on partial 5, 9 % swing.
+        let mut r = report(vec![Advice {
+            string: 2,
+            now: 0.8,
+            aim: 2.5,
+            reason: Reason::Overtones,
+        }]);
+        r.midi = 38;
+        r.strings = 2;
+        r.readings.truncate(2);
+        r.unison_cents = None;
+        r.unison_gap = None;
+        r.unison_faint = Some(6.5);
+        r.beats_measurable = true;
+        let t = lines_of(&r);
+        assert!(t.contains("faint beats 6.5 c"), "{t}");
+        assert!(!t.contains("no beats"), "{t}");
+        assert!(!t.contains("not that they are at the target"), "{t}");
+        // A compromise without any beat found: no pitch reminder either.
+        r.unison_faint = None;
+        let t = lines_of(&r);
+        assert!(t.contains("no beats"), "{t}");
+        assert!(!t.contains("not that they are at the target"), "{t}");
     }
 
     #[test]

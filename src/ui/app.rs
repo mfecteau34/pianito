@@ -34,6 +34,29 @@ use super::screens::{
 use super::status::{Severity, StatusId, StatusQueue};
 use super::theme::Theme;
 
+/// Rows `msg` takes once word-wrapped to `width` columns.
+fn wrapped_rows(msg: &str, width: usize) -> usize {
+    if width == 0 {
+        return 1;
+    }
+    let mut rows = 1;
+    let mut col = 0;
+    for word in msg.split_whitespace() {
+        let w = word.chars().count();
+        let need = if col == 0 { w } else { col + 1 + w };
+        if need <= width {
+            col = need;
+        } else {
+            rows += 1 + (w.saturating_sub(1)) / width;
+            col = if w > width { w % width } else { w };
+        }
+    }
+    rows
+}
+
+/// How long a reading stays on the verification's "heard" line.
+const HEARD_FOR: Duration = Duration::from_millis(1500);
+
 /// Application screen state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
@@ -127,6 +150,10 @@ pub struct App {
     /// The needle's value when the verification started: saved if it is
     /// skipped.
     verify_needle: f32,
+    /// While a verification waits for [Space]: the last confident reading
+    /// (cents from the note's target, confidence, when), for its "heard"
+    /// line.
+    verify_heard: Option<(f32, f32, Instant)>,
     /// A string sent back by the report: Space verifies again right away.
     touch_up_pending: bool,
     /// The last verification report of the note being touched up, for
@@ -267,6 +294,7 @@ impl App {
             recorder: Recorder::new(),
             verification: None,
             verify_needle: 0.0,
+            verify_heard: None,
             touch_up_pending: false,
             touch_up_report: None,
             recordings_root: None,
@@ -1318,10 +1346,15 @@ impl App {
     /// Show the verification's panel on the tuning screen (or take it off).
     fn refresh_verify_panel(&mut self) {
         if let Some(tuning) = &mut self.tuning {
-            let panel = self
-                .verification
-                .as_ref()
-                .map(|v| crate::ui::screens::verify::panel(v, &self.recorder));
+            let panel = self.verification.as_ref().map(|v| {
+                let heard = self.verify_heard.filter(|h| h.2.elapsed() < HEARD_FOR).map(
+                    |(cents, confidence, _)| crate::ui::screens::verify::Heard {
+                        cents,
+                        confidence,
+                    },
+                );
+                crate::ui::screens::verify::panel(v, &self.recorder, heard)
+            });
             if panel.is_some() || tuning.has_panel() {
                 tuning.set_panel(panel);
             }
@@ -1722,6 +1755,7 @@ impl App {
             None
         };
         self.verify_needle = needle_cents;
+        self.verify_heard = None;
         self.touch_up_pending = false;
         self.status.clear(StatusId::TouchUp);
         self.verification = Some(Verification::new(
@@ -2955,7 +2989,11 @@ impl App {
             AppState::Tuning => {
                 // Verifying: the takes are being recorded, no needle and
                 // no lock beep (the microphone would record it).
-                if self.verification.is_some() {
+                if let Some(v) = &self.verification {
+                    if confidence > 0.6 && freq > 0.0 {
+                        let cents = 1200.0 * (freq as f64 / v.target_hz).log2();
+                        self.verify_heard = Some((cents as f32, confidence, Instant::now()));
+                    }
                     return;
                 }
                 // Pitch raise: first the start pitch (no target yet).
@@ -3460,16 +3498,23 @@ impl App {
                     Severity::Warning => Theme::warning(),
                     Severity::Info => Theme::muted(),
                 };
-                // A message wider than the border also takes the row above
-                // it, so it is never cut.
-                let status_area =
-                    if msg.chars().count() > status_area.width as usize && area.height > 4 {
-                        let two = Rect::new(status_area.x, status_area.y - 1, status_area.width, 2);
-                        frame.render_widget(ratatui::widgets::Clear, two);
-                        two
-                    } else {
-                        status_area
-                    };
+                // A message wider than the border also takes the rows above
+                // it (as many as it wraps to, up to a third of the screen),
+                // so it is never cut.
+                let rows = (wrapped_rows(msg, status_area.width as usize) as u16)
+                    .min((area.height / 3).max(1));
+                let status_area = if rows > 1 && area.height > 4 {
+                    let up = Rect::new(
+                        status_area.x,
+                        status_area.y + 1 - rows,
+                        status_area.width,
+                        rows,
+                    );
+                    frame.render_widget(ratatui::widgets::Clear, up);
+                    up
+                } else {
+                    status_area
+                };
                 let status_line = Paragraph::new(msg)
                     .style(style)
                     .wrap(ratatui::widgets::Wrap { trim: true });
@@ -4257,6 +4302,54 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             app.tick(Instant::now());
         }
+    }
+
+    #[test]
+    fn test_the_verification_says_which_key_it_hears_before_space() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        app.verify = true;
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        while app.tuning.as_ref().unwrap().note_name() != "G3" {
+            app.skip_note();
+        }
+        let note = app.current_target_freq().unwrap();
+        for _ in 0..3 {
+            app.confirm_note();
+        }
+        app.update_pitch(note, 0.9);
+        app.confirm_note();
+        assert!(app.verification.is_some());
+        app.tick(Instant::now());
+        let t = screen_text(&app, 120, 40);
+        assert!(t.contains("Check the key: strike G3"), "{t}");
+        app.update_pitch(note * 2f32.powf(0.3 / 1200.0 * 10.0), 0.9);
+        app.tick(Instant::now());
+        let t = screen_text(&app, 120, 40);
+        assert!(t.contains("Heard G3: the right key (+3 c)"), "{t}");
+        // A semitone up: G#3.
+        app.update_pitch(note * 2f32.powf(1.0 / 12.0), 0.9);
+        app.tick(Instant::now());
+        let t = screen_text(&app, 120, 40);
+        assert!(t.contains("Heard G#3, not G3: check the key"), "{t}");
+    }
+
+    #[test]
+    fn test_a_long_status_message_takes_the_rows_it_needs() {
+        assert_eq!(wrapped_rows("short", 20), 1);
+        assert_eq!(wrapped_rows("aaaa bbbb cccc", 9), 2);
+        assert_eq!(wrapped_rows("aaaa bbbb cccc dddd", 9), 2);
+        assert_eq!(wrapped_rows("aaaa bbbb cccc dddd eeee", 9), 3);
+        let mut app = concert_app();
+        let msg = "Compromise: left string +5.0 c, right string -4.0 c on the needle (its target doesn't change). Now the left string alone (mute the others), then both strings: stop where the unison beats slowest. [Space] verifies again; on its first screen, 2 for the other string";
+        app.status
+            .upsert(StatusId::TouchUp, msg, Severity::Info, None, Instant::now());
+        let t = screen_text(&app, 100, 40).replace('\n', " ");
+        let squeezed: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(squeezed.contains("2 for the other string"), "{t}");
+        assert!(squeezed.contains("Compromise: left string +5.0 c"), "{t}");
     }
 
     #[test]
