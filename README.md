@@ -443,7 +443,13 @@ partials 3-6), which the grouping used higher up (two partials at the
 same gap) missed entirely. A beat swinging the partial's sound by 5 to 15 % is
 shown as `faint beats N c`: it is there, but how clearly depends on the
 strike (D2: the same 6.5-6.9 c on partial 5 swung 56 % on one strike,
-9 % on a harder one). No string beat alone on partials 2-5 in the
+9 % on a harder one). A beat whose other tone stays as loud from the start of the
+unison take to its end (under 6 dB down, 10 dB over the room) is a
+steady sound in the room, not a string (a string's partial fades 20-37
+dB over the take): it is left out and the report names it (D2: a fridge
+at 297 Hz made partial 4 beat 4.8 times a second, read as 28 c). The
+room take before the strike can't tell them apart: it often still holds
+the note played just before. No string beat alone on partials 2-5 in the
 takes from D#2 to B2: such beats come from the strings differing, and
 match the gaps measured on each string alone.
 

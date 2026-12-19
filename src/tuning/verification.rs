@@ -367,6 +367,10 @@ pub struct Report {
     /// Below C3, without a clear beat: the widest faint one (cents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unison_faint: Option<f64>,
+    /// Below C3: a partial whose beat was left out, a steady sound in the
+    /// room making it (partial number, that sound in Hz).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unison_room_tone: Option<(u8, f64)>,
     /// Whether unison beats can be measured at this pitch.
     pub beats_measurable: bool,
     /// What to touch up (empty: nothing).
@@ -400,6 +404,7 @@ impl Report {
         let mut unison_cents = None;
         let mut unison_gap = None;
         let mut unison_faint = None;
+        let mut unison_room_tone = None;
         let mut overtones: Vec<(u8, &[(u8, f64)])> = Vec::new();
         for (take, analysis) in analyses {
             let Some(a) = analysis else { continue };
@@ -433,6 +438,7 @@ impl Report {
                         .as_ref()
                         .and_then(|b| b.faint_upper_cents.first().copied())
                         .filter(|_| unison_gap.is_none());
+                    unison_room_tone = a.beats.as_ref().and_then(|b| b.room_tones.first().copied());
                 }
             }
         }
@@ -466,6 +472,7 @@ impl Report {
             unison_cents,
             unison_gap,
             unison_faint,
+            unison_room_tone,
             beats_measurable: midi <= BEATS_MAX_MIDI,
             advice,
             overtone_gaps,

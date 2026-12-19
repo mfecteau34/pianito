@@ -126,6 +126,10 @@ pub struct Beats {
     /// there, how clearly depends on the strike (D2, 18 Dec. 2026: the
     /// same 6.5-6.9 c on partial 5 swung 56 % at 18h14, 9 % at 21h07).
     pub faint_upper_cents: Vec<f64>,
+    /// Below C3: partials 2-5 whose beat was left out because the room,
+    /// before the strike, already held a steady sound where the beat puts
+    /// the other tone (partial number, that sound in Hz).
+    pub room_tones: Vec<(u8, f64)>,
 }
 
 impl Beats {
@@ -628,6 +632,14 @@ impl<'a> Analyzer<'a> {
         if len < self.sr as usize {
             return None;
         }
+        // Below C3: the window's first and last seconds, to tell a string
+        // (it fades) from a steady sound in the room (it doesn't).
+        let ends = if each && len as f64 >= 2.0 * STEADY_SECS * self.sr {
+            let w = (STEADY_SECS * self.sr) as usize;
+            Some((self.spectrum(&seg[..w]), self.spectrum(&seg[len - w..])))
+        } else {
+            None
+        };
         let mut spec: Vec<Complex<f64>> =
             seg.iter().map(|&v| Complex::new(v as f64, 0.0)).collect();
         self.planner.plan_fft_forward(len).process(&mut spec);
@@ -645,6 +657,7 @@ impl<'a> Analyzer<'a> {
         let step = (self.sr as usize) / 100;
         let mut found: Vec<(usize, f64)> = Vec::new(); // (n, cents)
         let mut faint: Vec<f64> = Vec::new();
+        let mut room_tones: Vec<(u8, f64)> = Vec::new();
         for n in 1..=nmax.min(8) {
             let nf = n as f64;
             let fnn = nf * f0 * (1.0 + b * nf * nf).sqrt();
@@ -720,6 +733,12 @@ impl<'a> Analyzer<'a> {
                 ss += v * ph.sin();
             }
             let depth = 2.0 * (sc / m as f64).hypot(ss / m as f64);
+            if let (Some((early, late)), true) = (&ends, (2..=5).contains(&n)) {
+                if let Some(hz) = room_tone(early, late, self.df(), fnn, beat) {
+                    room_tones.push((n as u8, round2(hz)));
+                    continue;
+                }
+            }
             if depth < BEAT_DEPTH {
                 // ~15 % swing: below that, no clear beat
                 if each && depth >= FAINT_DEPTH && (2..=5).contains(&n) {
@@ -747,9 +766,56 @@ impl<'a> Analyzer<'a> {
                 faint.sort_by(|a, b| b.total_cmp(a));
                 faint
             },
+            room_tones,
         })
     }
 }
+
+/// A steady sound in the room where a beat of `beat` Hz on a partial
+/// near `fnn` Hz puts the other tone, judged on the unison take's first
+/// (`early`) and last (`late`) [`STEADY_SECS`] (spectra, bins `df` Hz
+/// apart): a string's partial there fades (20-37 dB over the take, D#2,
+/// D2, E2, A2), a room's sound doesn't (under [`STEADY_FADE_DB`]) and stands
+/// [`STEADY_OVER_DB`] over the late spectrum's median within 30 Hz. The
+/// take before the strike can't tell them apart: it often still holds the
+/// note played just before. D2, 18 Dec. 2026: a fridge at 296.9 Hz
+/// (-89 dB, then -88) made partial 4 (292 Hz) beat 4.8 times a second,
+/// read as a 28 c gap between strings whose partials 4 agreed to 0.2 c.
+fn room_tone(early: &[f64], late: &[f64], df: f64, fnn: f64, beat: f64) -> Option<f64> {
+    if beat < STEADY_MIN_BEAT_HZ {
+        return None;
+    }
+    let bin = |f: f64| ((f.max(0.0) / df).round() as usize).min(late.len() - 1);
+    let db = |v: f64| 20.0 * (v + 1e-15).log10();
+    // The partial itself, where it peaks.
+    let (a, b) = (bin(fnn * 0.99), bin(fnn * 1.01));
+    let fp = (a + early[a..=b]
+        .iter()
+        .enumerate()
+        .max_by(|x, y| x.1.total_cmp(y.1))?
+        .0) as f64
+        * df;
+    let mut around: Vec<f64> = late[bin(fp - 30.0)..=bin(fp + 30.0)].to_vec();
+    around.sort_by(f64::total_cmp);
+    let floor = db(*around.get(around.len() / 2)?);
+    [fp - beat, fp + beat].into_iter().find(|&f| {
+        let (a, b) = (bin(f - STEADY_REACH_HZ), bin(f + STEADY_REACH_HZ));
+        let peak = |s: &[f64]| s[a..=b].iter().cloned().fold(0.0, f64::max);
+        let (e, l) = (db(peak(early)), db(peak(late)));
+        e - l < STEADY_FADE_DB && l > floor + STEADY_OVER_DB
+    })
+}
+
+/// The unison take's stretches compared for a steady sound (seconds).
+const STEADY_SECS: f64 = 3.0;
+/// A sound fading less than this over the take is steady (dB).
+const STEADY_FADE_DB: f64 = 6.0;
+/// And must stand this far over the room's floor at the end (dB).
+const STEADY_OVER_DB: f64 = 10.0;
+/// Where the other tone is looked for around `partial ± beat` (Hz).
+const STEADY_REACH_HZ: f64 = 0.4;
+/// Slower beats put the other tone within the partial's own peak (Hz).
+const STEADY_MIN_BEAT_HZ: f64 = 1.0;
 
 /// Group nearby beat gaps (sorted, within 20 % + 0.2 c of the group's
 /// first one); a group needs two partials. Widest first.
@@ -1214,6 +1280,51 @@ mod tests {
                 .first()
                 .is_some_and(|g| (g - 6.5).abs() < 1.0),
             "{faint:?}"
+        );
+    }
+
+    #[test]
+    fn a_steady_sound_in_the_room_is_no_beat() {
+        // D2, 18 Dec. 2026, 21h21: a fridge at 296.9 Hz next to partial 4
+        // (292 Hz) beat 4.8 times a second; partial 5 really beat, 7 c.
+        let f0 = 73.0;
+        let n = 15 * SR as usize;
+        let strike = SR as usize / 2;
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / SR as f64;
+                let hum = 0.0005 * (std::f64::consts::TAU * 296.9 * t).sin();
+                if i < strike {
+                    return hum as f32;
+                }
+                let t = (i - strike) as f64 / SR as f64;
+                let mut v = 0.0;
+                for k in 1..=8 {
+                    let kf = k as f64;
+                    let fk = kf * f0;
+                    let f2 = if k == 5 {
+                        fk * 2f64.powf(7.0 / 1200.0)
+                    } else {
+                        fk
+                    };
+                    v += ((std::f64::consts::TAU * fk * t).sin()
+                        + (std::f64::consts::TAU * f2 * t).sin())
+                        / kf;
+                }
+                (0.05 * v * (-t / 1.5).exp() + hum) as f32
+            })
+            .collect();
+        let beats = analyze_take(&x, SR, 38, f0, None).unwrap().beats.unwrap();
+        assert!(
+            beats
+                .room_tones
+                .iter()
+                .any(|&(k, hz)| k == 4 && (hz - 296.9).abs() < 0.5),
+            "{beats:?}"
+        );
+        assert!(
+            beats.widest_upper().is_some_and(|g| (g - 7.0).abs() < 1.0),
+            "{beats:?}"
         );
     }
 

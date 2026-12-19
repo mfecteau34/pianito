@@ -351,6 +351,14 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             lines.push(Line::from(Span::styled(text.to_string(), Theme::muted())));
         }
     }
+    if let Some((k, hz)) = report.unison_room_tone {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "A steady sound near {hz:.0} Hz in the room (a fridge, a fan?) made partial {k} seem to beat: left out. Verify again once it stops, if you can."
+            ),
+            Theme::warning(),
+        )));
+    }
     if report.is_bass() && report.strings > 1 && report.beats_measurable {
         lines.push(Line::from(Span::styled(
             "Bass note: the unison is judged by its beats only; the note's value is the strings' mean.",
@@ -540,6 +548,7 @@ mod tests {
             unison_cents: Some(0.7),
             unison_gap: Some(0.6),
             unison_faint: None,
+            unison_room_tone: None,
             beats_measurable: false,
             advice,
             overtone_gaps: vec![],
@@ -705,6 +714,18 @@ mod tests {
         assert!(t.contains("It can stay"), "{t}");
         assert!(!t.contains("the needle reads the strings together"), "{t}");
         assert!(t.contains("partial 2 +8.5 c"), "{t}");
+    }
+
+    #[test]
+    fn a_steady_room_sound_is_named() {
+        let mut r = report(vec![]);
+        r.midi = 38;
+        r.unison_room_tone = Some((4, 296.86));
+        let t = lines_of(&r);
+        assert!(
+            t.contains("A steady sound near 297 Hz in the room (a fridge, a fan?) made partial 4 seem to beat: left out."),
+            "{t}"
+        );
     }
 
     #[test]
