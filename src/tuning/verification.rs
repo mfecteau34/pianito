@@ -390,13 +390,88 @@ pub struct Report {
     /// agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overtone_agree: Option<(f64, u8)>,
+    /// The note's aim from the chords recorded with it, if any, and how
+    /// the strings stand against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chord: Option<ChordCheck>,
     /// Where the takes were kept, if they were.
     pub recordings: Option<String>,
     /// When it was made.
     pub at: chrono::DateTime<chrono::Utc>,
 }
 
+/// How near its chords' aim (see
+/// [`crate::tuning::chord_advice::ChordAim`]) a note's strings' mean must
+/// be for it to count as reached (cents).
+pub const CHORD_SLACK: f64 = 1.0;
+
+/// A verified note against its chords' aim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChordCheck {
+    /// `C2-E2-G2`.
+    pub chords: String,
+    /// The aim, cents from the model's target.
+    pub shift: f64,
+    /// The strings' mean on the needle.
+    pub mean: f64,
+    /// The strings were judged around the chord's aim (nearer it than the
+    /// model's target): the tuner went for it.
+    pub judged: bool,
+}
+
+impl ChordCheck {
+    /// Judged around the chord's aim, and there.
+    pub fn reached(&self) -> bool {
+        self.judged && (self.mean - self.shift).abs() <= CHORD_SLACK
+    }
+}
+
 impl Report {
+    /// Take the note's chords' aim (`shift` cents from the model's target)
+    /// into account. Strings nearer it than the model's target are judged
+    /// around it: the advice keeps them there (the unison compromise moved
+    /// by as much), and nothing at the aim counts as off target. Strings
+    /// nearer the model's target are judged as before: not going for the
+    /// chord's aim may be meant.
+    pub fn apply_chord(&mut self, chords: &str, shift: f64) {
+        if self.readings.is_empty() {
+            return;
+        }
+        let mean = self.readings.iter().map(|r| r.cents).sum::<f64>() / self.readings.len() as f64;
+        let judged = (mean - shift).abs() < (mean - AIM_CENTS).abs();
+        if judged {
+            // advise() aims at AIM_CENTS: move the readings so that its aim
+            // falls on the chord's.
+            let offset = shift - AIM_CENTS;
+            let moved: Vec<StringReading> = self
+                .readings
+                .iter()
+                .map(|r| StringReading {
+                    cents: r.cents - offset,
+                    ..*r
+                })
+                .collect();
+            let mut advice = advise(&moved, self.tolerance);
+            let mut beats = None;
+            if let Some((a, b)) = compromise_advice(&moved, &self.overtone_gaps, self.target_hz) {
+                advice = a;
+                beats = Some(b);
+            }
+            for a in advice.iter_mut() {
+                a.now += offset;
+                a.aim += offset;
+            }
+            self.advice = advice;
+            self.overtone_beats = beats;
+        }
+        self.chord = Some(ChordCheck {
+            chords: chords.to_string(),
+            shift,
+            mean: round1(mean),
+            judged,
+        });
+    }
+
     /// Build the report from each take's analysis.
     pub fn build(
         note: &str,
@@ -494,6 +569,7 @@ impl Report {
             overtone_gaps,
             overtone_beats,
             overtone_agree,
+            chord: None,
             recordings: None,
             at: chrono::Utc::now(),
         }
@@ -853,6 +929,7 @@ struct Job {
     silence: Vec<f32>,
     takes: Vec<(Take, Vec<f32>)>,
     keep_in: Option<PathBuf>,
+    chord: Option<(String, f64)>,
 }
 
 impl Job {
@@ -876,6 +953,9 @@ impl Job {
             self.tolerance,
             &analyses,
         );
+        if let Some((chords, shift)) = &self.chord {
+            report.apply_chord(chords, *shift);
+        }
         if let Some(folder) = &self.keep_in {
             match self.keep(folder, &report) {
                 Ok(()) => report.recordings = Some(folder.display().to_string()),
@@ -968,6 +1048,9 @@ pub struct Verification {
     started: Option<Instant>,
     keep_in: Option<PathBuf>,
     job: Option<Receiver<Result<Report, String>>>,
+    /// The note's chords' aim, if any (chords, cents from the model's
+    /// target).
+    chord: Option<(String, f64)>,
 }
 
 /// Extra time past a take's length before an input that delivers nothing
@@ -1002,7 +1085,14 @@ impl Verification {
             started: None,
             keep_in,
             job: None,
+            chord: None,
         }
+    }
+
+    /// Judge the report against the note's chords' aim too (see
+    /// [`Report::apply_chord`]).
+    pub fn set_chord(&mut self, chord: Option<(String, f64)>) {
+        self.chord = chord;
     }
 
     /// Where it stands.
@@ -1212,6 +1302,7 @@ impl Verification {
             silence: self.silence.clone(),
             takes: self.takes.clone(),
             keep_in: self.keep_in.clone(),
+            chord: self.chord.clone(),
         };
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1595,6 +1686,68 @@ mod tests {
         // Three strings: no compromise between two.
         r.strings = 3;
         assert_eq!(r.overtones(), None);
+    }
+
+    #[test]
+    fn a_chords_aim_reached_is_not_off_target() {
+        // E2 brought to -2.5 for C2-E2-G2: out of tolerance from the
+        // model's target, at the chord's aim.
+        let mut r = Report::build("E2", 40, 82.3, 2, 2.0, &[]);
+        r.readings = vec![reading(1, -2.3), reading(2, -2.7)];
+        r.advice = advise(&r.readings, 2.0);
+        assert!(!r.advice.is_empty());
+        r.apply_chord("C2-E2-G2", -2.5);
+        assert!(r.advice.is_empty(), "{:?}", r.advice);
+        assert!(r.chord.as_ref().unwrap().reached());
+
+        // Left at the model's target: judged as before, the chord's aim
+        // not reached (maybe on purpose).
+        let mut r = Report::build("E2", 40, 82.3, 2, 2.0, &[]);
+        r.readings = vec![reading(1, 0.3), reading(2, 0.6)];
+        r.apply_chord("C2-E2-G2", -2.5);
+        let c = r.chord.as_ref().unwrap();
+        assert!(r.advice.is_empty() && !c.judged && !c.reached());
+
+        // Going for it, one string still off: brought to the chord's aim.
+        let mut r = Report::build("E2", 40, 82.3, 2, 2.0, &[]);
+        r.readings = vec![reading(1, -2.5), reading(2, -5.5)];
+        r.apply_chord("C2-E2-G2", -2.5);
+        assert!(r.chord.as_ref().unwrap().judged);
+        assert_eq!(r.advice.len(), 1, "{:?}", r.advice);
+        assert_eq!(r.advice[0].string, 2);
+        assert!((r.advice[0].aim + 2.5).abs() <= 1.0, "{:?}", r.advice);
+    }
+
+    #[test]
+    fn both_compromises_reached_are_kept() {
+        // D#2: the unison compromise (+5.0 / -4.0 from the model's
+        // target), moved by a chord's -2.5: +2.0 / -7.0.
+        // The gaps were measured with the strings at -0.69 / +0.66; they
+        // move with the strings.
+        let at = |l: f64, r: f64| -> Vec<(u8, f64)> {
+            [(2, -1.4), (3, -5.2), (4, -9.0), (5, -13.4)]
+                .iter()
+                .map(|&(k, g)| (k, g + (l - r) - (-0.69 - 0.66)))
+                .collect()
+        };
+        let mut r = Report::build("D#2", 39, 77.24, 2, 2.0, &[]);
+        r.overtone_gaps = at(2.0, -7.0);
+        r.readings = vec![reading(1, 2.0), reading(2, -7.0)];
+        r.apply_chord("C2-D#2-G2", -2.5);
+        assert!(r.advice.is_empty(), "{:?}", r.advice);
+        assert!(r.overtone_beats.is_some());
+        assert!(r.chord.as_ref().unwrap().reached());
+        // The unison compromise alone: kept too, the chord's aim not
+        // reached.
+        r.readings = vec![reading(1, 5.0), reading(2, -4.0)];
+        r.overtone_gaps = at(5.0, -4.0);
+        r.advice = compromise_advice(&r.readings, &r.overtone_gaps, r.target_hz)
+            .unwrap()
+            .0;
+        r.overtone_beats = None;
+        r.apply_chord("C2-D#2-G2", -2.5);
+        assert!(r.advice.is_empty(), "{:?}", r.advice);
+        assert!(!r.chord.as_ref().unwrap().judged);
     }
 
     #[test]

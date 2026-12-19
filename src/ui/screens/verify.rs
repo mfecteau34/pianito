@@ -199,12 +199,17 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             "note".to_string()
         };
         let advice = report.advice.iter().find(|a| a.string == r.string);
+        // Judged around the chords' aim: off that aim, not the model's.
+        let (aim, what) = match report.chord.as_ref().filter(|c| c.judged) {
+            Some(c) => (c.shift, "the chord's aim"),
+            None => (0.0, "the target"),
+        };
         let (comment, style) = match advice.map(|a| a.reason) {
             Some(Reason::OffTarget) => (
                 format!(
-                    "{:.1} c {} the target",
-                    r.cents.abs(),
-                    if r.cents < 0.0 { "below" } else { "above" }
+                    "{:.1} c {} {what}",
+                    (r.cents - aim).abs(),
+                    if r.cents < aim { "below" } else { "above" }
                 ),
                 Theme::out_of_tune(),
             ),
@@ -283,6 +288,34 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             ),
             Theme::warning().add_modifier(Modifier::BOLD),
         )));
+    }
+    if let Some(c) = &report.chord {
+        let (text, style) = if c.reached() {
+            (
+                format!(
+                    "Chord {} compromise reached: the note at {:+.1} c, its aim {:+.1} c from the model's target.",
+                    c.chords, c.mean, c.shift
+                ),
+                Theme::in_tune(),
+            )
+        } else if c.judged {
+            (
+                format!(
+                    "Chord {}: its aim is {:+.1} c from the model's target, the note at {:+.1} c. The strings are judged around that aim.",
+                    c.chords, c.shift, c.mean
+                ),
+                Theme::warning(),
+            )
+        } else {
+            (
+                format!(
+                    "Chord {} compromise not reached: the note at {:+.1} c, the chord's aim {:+.1} c from the model's target (fine if left on purpose).",
+                    c.chords, c.mean, c.shift
+                ),
+                Theme::muted(),
+            )
+        };
+        lines.push(Line::from(Span::styled(text, style)));
     }
     if report.advice.is_empty()
         && report.unison_beats()
@@ -600,9 +633,48 @@ mod tests {
             overtone_gaps: vec![],
             overtone_beats: None,
             overtone_agree: None,
+            chord: None,
             recordings: None,
             at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn the_report_tells_whether_the_chords_aim_is_reached() {
+        use crate::tuning::verification::ChordCheck;
+        let mut r = report(vec![]);
+        r.chord = Some(ChordCheck {
+            chords: "C2-E2-G2".into(),
+            shift: -2.5,
+            mean: -2.3,
+            judged: true,
+        });
+        let t = lines_of(&r);
+        assert!(t.contains("Chord C2-E2-G2 compromise reached"), "{t}");
+        r.chord = Some(ChordCheck {
+            chords: "C2-E2-G2".into(),
+            shift: -2.5,
+            mean: 0.4,
+            judged: false,
+        });
+        let t = lines_of(&r);
+        assert!(t.contains("compromise not reached: the note at +0.4 c"), "{t}");
+        assert!(t.contains("fine if left on purpose"), "{t}");
+        // Judged around it, a string off: off the chord's aim.
+        r.chord = Some(ChordCheck {
+            chords: "C2-E2-G2".into(),
+            shift: -2.5,
+            mean: -4.0,
+            judged: true,
+        });
+        r.advice = vec![Advice {
+            string: 2,
+            now: -0.9,
+            aim: -2.5,
+            reason: Reason::OffTarget,
+        }];
+        let t = lines_of(&r);
+        assert!(t.contains("1.6 c above the chord's aim"), "{t}");
     }
 
     #[test]

@@ -2005,7 +2005,19 @@ impl App {
         self.verify_heard = None;
         self.tuned = false;
         self.report_kept = false;
-        self.verification = Some(Verification::new(
+        let raising = self
+            .flow
+            .as_ref()
+            .is_some_and(|f| f.session().raise_cap.is_some());
+        let tolerance = self.tolerance as f64;
+        let chord = if raising {
+            None
+        } else {
+            self.chords()
+                .aim(midi, tolerance)
+                .map(|a| (a.chords, a.shift))
+        };
+        let mut v = Verification::new(
             &note,
             midi,
             target as f64,
@@ -2013,7 +2025,9 @@ impl App {
             self.tolerance as f64,
             self.sample_rate,
             keep_in,
-        ));
+        );
+        v.set_chord(chord);
+        self.verification = Some(v);
         self.refresh_verify_panel();
     }
 
