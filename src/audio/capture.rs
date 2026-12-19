@@ -547,6 +547,16 @@ impl AudioOutput {
         buf.extend(samples.iter().copied());
     }
 
+    /// Drop what is queued (stop playing).
+    pub fn clear(&self) {
+        self.buffer.lock().unwrap().clear();
+    }
+
+    /// Samples still queued.
+    pub fn pending(&self) -> usize {
+        self.buffer.lock().unwrap().len()
+    }
+
     /// Get the sample rate.
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate

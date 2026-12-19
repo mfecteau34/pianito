@@ -2,6 +2,7 @@
 
 pub mod chord;
 pub mod entropy;
+pub mod listen;
 pub mod flow;
 pub mod inharmonicity;
 pub mod notes;
