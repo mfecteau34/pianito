@@ -252,6 +252,8 @@ fn run(a: Args) -> anyhow::Result<()> {
         |k: usize| a4 * 2f64.powf((k as f64 - 48.0) / 12.0) * 2f64.powf(current[k] / 1200.0);
     let mut notes = Vec::with_capacity(88);
     let mut origin = Vec::with_capacity(88);
+    // Le fichier de chaque note et l'aiguille lue sur ce fichier même.
+    let mut files: Vec<(PathBuf, f64)> = Vec::with_capacity(88);
     for k in 0..88 {
         let midi = 21 + k as u8;
         let t = target_hz(k);
@@ -273,6 +275,7 @@ fn run(a: Args) -> anyhow::Result<()> {
                         take.display()
                     )
                 })?;
+            files.push((take.clone(), reading));
             (NoteInput { spectrum, reading }, key.clone())
         } else {
             // Série du 26 nov. : la forme de la note, placée où elle est maintenant.
@@ -297,6 +300,7 @@ fn run(a: Args) -> anyhow::Result<()> {
             let spectrum = measure_partials(&x, sr, midi, t * 2f64.powf(old / 1200.0))
                 .ok_or_else(|| anyhow::anyhow!("{} : partiels introuvables", name(midi)))?
                 .shifted(now - old);
+            files.push((file.clone(), old));
             (
                 NoteInput {
                     spectrum,
@@ -356,12 +360,12 @@ fn run(a: Args) -> anyhow::Result<()> {
         now.format("%Y-%m-%d %Hh%M"),
         dir.join("courbe.csv").display()
     );
-    let mut table = String::from("note,midi,cible_actuelle_c,lecture_c,deplacement_c,dispersion_c,nouvelle_cible_c,changement_c,prise\n");
+    let mut table = String::from("note,midi,cible_actuelle_c,lecture_c,deplacement_c,dispersion_c,nouvelle_cible_c,changement_c,prise,lecture_fichier_c,fichier\n");
     for k in 0..88 {
         let n = name(21 + k as u8);
         csv += &format!("{n}, {:.1}\n", curve[k]);
         table += &format!(
-            "{n},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{}\n",
+            "{n},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{:.2},{}\n",
             21 + k,
             current[k],
             out.reading[k],
@@ -369,7 +373,9 @@ fn run(a: Args) -> anyhow::Result<()> {
             out.spread[k],
             curve[k],
             curve[k] - current[k],
-            origin[k]
+            origin[k],
+            files[k].1,
+            files[k].0.display()
         );
     }
     std::fs::write(dir.join("courbe.csv"), csv)?;
