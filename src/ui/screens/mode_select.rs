@@ -152,6 +152,8 @@ pub struct ModeSelectScreen {
     /// The loaded profile's name: adds "Review profile" after Profile
     /// Piano.
     review_profile: Option<String>,
+    /// `D` was pressed on a resume entry: its box asks to confirm.
+    confirm_dismiss: bool,
 }
 
 impl ModeSelectScreen {
@@ -166,7 +168,28 @@ impl ModeSelectScreen {
             file_name: None,
             has_profile: false,
             review_profile: None,
+            confirm_dismiss: false,
         }
+    }
+
+    /// `D`: on a resume entry, ask to remove it from the menu (its box
+    /// asks to confirm). Returns whether it asks.
+    pub fn ask_dismiss(&mut self) -> bool {
+        self.confirm_dismiss = matches!(
+            self.focused(),
+            Entry::ResumeTuning | Entry::ResumeProfiling
+        );
+        self.confirm_dismiss
+    }
+
+    /// Whether a resume entry's box asks to confirm its removal.
+    pub fn is_confirming_dismiss(&self) -> bool {
+        self.confirm_dismiss
+    }
+
+    /// The removal was answered (or the selection moved).
+    pub fn end_dismiss(&mut self) {
+        self.confirm_dismiss = false;
     }
 
     /// Whether a profile is loaded, for Worst Notes First's description.
@@ -250,6 +273,7 @@ impl ModeSelectScreen {
 
     /// Move the selection by `step` entries (wrapping).
     fn move_by(&mut self, step: isize) {
+        self.confirm_dismiss = false;
         let entries = self.entries();
         let n = entries.len() as isize;
         let i = entries
@@ -328,27 +352,32 @@ impl Widget for &ModeSelectScreen {
         // Entries: "Resume tuning" first when offered, then the modes.
         // Each: title, description, one-line description, selected.
         let mut entries: Vec<(String, String, String, bool)> = Vec::new();
+        // A resume entry's own key, on its box's bottom border when it is
+        // selected: removing it from the menu (asked to confirm).
+        let confirming = self.confirm_dismiss;
+        let resume_box = |what: &str, summary: String, selected: bool| {
+            if selected && confirming {
+                let ask = format!(
+                    "Remove this {what} from the menu? Its file and notes are kept; it just won't be offered here again. [Y] Remove  [N] Keep"
+                );
+                (ask.clone(), ask)
+            } else {
+                (summary.clone(), summary)
+            }
+        };
         let focused = self.focused();
         for entry in self.entries() {
             let selected = entry == focused;
             entries.push(match entry {
                 Entry::ResumeTuning => {
                     let summary = self.resume.clone().unwrap_or_default();
-                    (
-                        "Resume tuning".to_string(),
-                        summary.clone(),
-                        summary,
-                        selected,
-                    )
+                    let (long, short) = resume_box("session", summary, selected);
+                    ("Resume tuning".to_string(), long, short, selected)
                 }
                 Entry::ResumeProfiling => {
                     let summary = self.resume_profiling.clone().unwrap_or_default();
-                    (
-                        "Resume profiling".to_string(),
-                        summary.clone(),
-                        summary,
-                        selected,
-                    )
+                    let (long, short) = resume_box("profiling", summary, selected);
+                    ("Resume profiling".to_string(), long, short, selected)
                 }
                 Entry::ReviewProfile => {
                     let name = self.review_profile.clone().unwrap_or_default();
@@ -406,6 +435,11 @@ impl Widget for &ModeSelectScreen {
         title.render(chunks[0], buf);
 
         let options_area = chunks[2];
+        let resumes = self
+            .entries()
+            .iter()
+            .filter(|e| matches!(e, Entry::ResumeTuning | Entry::ResumeProfiling))
+            .count();
         for (i, (title, description, short, is_selected)) in entries.iter().enumerate() {
             let y_offset = i as u16 * (option_height + gap);
             if y_offset + option_height > options_area.height {
@@ -417,7 +451,20 @@ impl Widget for &ModeSelectScreen {
                 width: options_area.width.saturating_sub(4),
                 height: option_height,
             };
-            render_mode_option(title, description, short, *is_selected, option_area, buf);
+            let bottom = match (i < resumes && *is_selected, confirming) {
+                (true, true) => Some("[Y] Remove  [N] Keep"),
+                (true, false) => Some("[D] Remove from the menu"),
+                _ => None,
+            };
+            render_mode_option(
+                title,
+                description,
+                short,
+                *is_selected,
+                bottom,
+                option_area,
+                buf,
+            );
         }
 
         // Help text at bottom
@@ -448,6 +495,7 @@ fn render_mode_option(
     description: &str,
     short: &str,
     is_selected: bool,
+    bottom: Option<&str>,
     area: Rect,
     buf: &mut Buffer,
 ) {
@@ -459,9 +507,18 @@ fn render_mode_option(
 
     let prefix = if is_selected { "▶ " } else { "  " };
 
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_style(border_style);
+    if let Some(keys) = bottom {
+        block = block.title_bottom(
+            ratatui::text::Line::from(ratatui::text::Span::styled(
+                format!(" {keys} "),
+                Theme::selected(),
+            ))
+            .right_aligned(),
+        );
+    }
 
     let inner = block.inner(area);
     block.render(area, buf);

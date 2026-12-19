@@ -253,9 +253,14 @@ changes nothing) and a link to the piano's profile.
   between the name and the description, `Enter` starts a new line in the
   description, `Ctrl+S` (or `F2`) saves, `Esc` cancels.
 - Opening a file restores its settings and profile, then shows the usual
-  menu. If the file has an unfinished tuning, a **Resume tuning** entry
-  comes first (a Worst Notes First session where nothing was tuned yet is
-  not offered). `Esc` in the menu goes back to the list.
+  menu. If the file's latest tuning is unfinished, a **Resume tuning**
+  entry comes first (a Worst Notes First session where nothing was tuned
+  yet doesn't count). Once a newer tuning is finished, an older one left
+  unfinished isn't offered again. On a selected "Resume tuning" or
+  "Resume profiling" box, `D` (shown on the box) removes it from the menu,
+  after its box asks to confirm (`Y`; any other key keeps it): the
+  session or profile is only marked so, its file and notes are kept.
+  `Esc` in the menu goes back to the list.
 - `O` (in the list, or in the menu of the open file) edits the settings
   (`S` works too):
   A4, tolerance, max deviation, stretch mode, beep, default mode, the
@@ -601,7 +606,8 @@ skipped), without the pitch check: its offsets are kept in the profile,
 and the keys are read at the profile's own A4. The end is the same (A4 and
 name screen, the name prefilled). If the last note is more than 7 days
 old, the entry warns that the piano may have moved since. A newer
-finished profile replaces it: nothing is offered then.
+finished profile replaces it: nothing is offered then. `D` removes the
+entry from the menu (see the tuning files above).
 
 Then pianito goes back to the menu, with Worst Notes First selected: a
 profile can be taken (or retaken) without committing to tune. Worst Notes

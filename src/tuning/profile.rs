@@ -110,6 +110,10 @@ pub struct PianoProfile {
     /// around them, as the first run did.
     #[serde(default)]
     pub pitch_check: Vec<(u8, f32)>,
+    /// Removed from the menu (`D` on "Resume profiling"): no longer
+    /// offered, its notes kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
     /// The file this profile was loaded from, or will be saved to. Not
     /// stored: a profile's name is its file name (see [`Self::name`]).
     #[serde(skip)]
@@ -156,6 +160,7 @@ impl PianoProfile {
             created_at: now,
             finished: Some(false),
             pitch_check: Vec::new(),
+            dismissed: false,
             path: None,
         }
     }
@@ -226,13 +231,14 @@ impl PianoProfile {
 
     /// The profile a Profile Piano stopped midway left in `profiles`: the
     /// most recently changed one, if it is unfinished (`finished` false,
-    /// not a profile from before that field) and has a note. A newer
-    /// finished profile replaces it: nothing to resume then.
+    /// not a profile from before that field) and has a note, and wasn't
+    /// removed from the menu. A newer finished profile replaces it:
+    /// nothing to resume then.
     pub fn resumable(profiles: &[PianoProfile]) -> Option<&PianoProfile> {
         profiles
             .iter()
             .max_by_key(|p| p.last_activity())
-            .filter(|p| p.finished == Some(false) && p.progress().0 > 0)
+            .filter(|p| p.finished == Some(false) && p.progress().0 > 0 && !p.dismissed)
     }
 
     pub fn mark_finished(&mut self) {

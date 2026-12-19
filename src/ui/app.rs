@@ -880,6 +880,60 @@ impl App {
         }
     }
 
+    /// Remove the selected resume entry from the menu: its session (or
+    /// profile) is marked so and saved, its file and notes kept.
+    fn dismiss_resume(&mut self) {
+        let removed = if self.mode_select.is_resume_selected() {
+            let Some(mut session) = self.resumable.take() else {
+                return;
+            };
+            session.dismissed = true;
+            let summary = Self::session_summary(&session);
+            #[cfg(test)]
+            let saved: anyhow::Result<()> = {
+                for s in &mut self.test_sessions {
+                    if s.id == session.id {
+                        s.dismissed = true;
+                    }
+                }
+                Ok(())
+            };
+            #[cfg(not(test))]
+            let saved = session.save();
+            saved.map(|()| summary)
+        } else if self.mode_select.is_resume_profiling_selected() {
+            let Some(mut profile) = self.resumable_profile.take() else {
+                return;
+            };
+            profile.dismissed = true;
+            let name = profile.name().unwrap_or_else(|| profile.default_name());
+            let saved = match profile.path.clone() {
+                Some(path) => profile.save_to(path),
+                None => profile.save(),
+            };
+            saved.map(|()| format!("profiling \"{}\"", name))
+        } else {
+            return;
+        };
+        match removed {
+            Ok(what) => self.status.upsert(
+                StatusId::ResumeWarning,
+                format!("Removed from the menu: {what} (its file and notes are kept)"),
+                Severity::Info,
+                Some(Duration::from_secs(10)),
+                Instant::now(),
+            ),
+            Err(e) => self.status.upsert(
+                StatusId::SaveError,
+                format!("Not removed: {e}"),
+                Severity::Warning,
+                None,
+                Instant::now(),
+            ),
+        }
+        self.after_file_opened();
+    }
+
     /// A profile older than this (since its last note) may no longer
     /// match the piano: humidity and season move it.
     const RESUME_PROFILE_WARN_DAYS: i64 = 7;
@@ -1723,7 +1777,19 @@ impl App {
     }
 
     fn handle_mode_select_key(&mut self, key: KeyCode) {
+        // A resume entry's box asks to confirm its removal: Y removes it,
+        // any other key keeps it.
+        if self.mode_select.is_confirming_dismiss() {
+            self.mode_select.end_dismiss();
+            if matches!(key, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                self.dismiss_resume();
+            }
+            return;
+        }
         match key {
+            KeyCode::Char('d') | KeyCode::Char('D') => {
+                self.mode_select.ask_dismiss();
+            }
             KeyCode::Up => {
                 self.mode_select.prev();
             }
@@ -7179,6 +7245,71 @@ mod tuning_file_tests {
         assert_eq!(profiling.profile().progress().0, 10);
         assert_eq!(profiling.profile().name().as_deref(), Some("Moitié"));
         assert_eq!(profiling.check_offsets(), &[(69, -20.0)]);
+    }
+
+    #[test]
+    fn test_d_removes_a_resume_entry_after_confirming() {
+        let dir = TempDir::new().unwrap();
+        let mut app = app_with(&dir, SettingOverrides::default());
+        create(&mut app, "A", "");
+        let id = app.current_file().unwrap().id.clone();
+        let mut session = Session::new(TuningMode::Profile, 440.0);
+        session.tuning_file_id = Some(id);
+        session.complete_note("A0", 0.5);
+        app.test_sessions = vec![session];
+        app.after_file_opened();
+        assert!(app.mode_select.is_resume_selected());
+        let menu = |app: &App| {
+            let area = Rect::new(0, 0, 100, 40);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            ratatui::widgets::Widget::render(&app.mode_select, area, &mut buf);
+            (0..40)
+                .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+                .collect::<String>()
+        };
+        let t = menu(&app);
+        assert!(t.contains("[D] Remove from the menu"), "{t}");
+        // Not on a mode's box.
+        app.handle_key(KeyCode::Down);
+        assert!(!menu(&app).contains("[D] Remove"));
+        app.handle_key(KeyCode::Char('d'));
+        assert!(!app.mode_select.is_confirming_dismiss());
+        app.handle_key(KeyCode::Up);
+        // D asks; any key but Y keeps it.
+        app.handle_key(KeyCode::Char('d'));
+        let t = menu(&app);
+        assert!(t.contains("Remove this session from the menu?"), "{t}");
+        assert!(t.contains("[Y] Remove  [N] Keep"), "{t}");
+        app.handle_key(KeyCode::Char('n'));
+        assert!(app.mode_select.has_resume());
+        assert!(menu(&app).contains("Worst Notes First, 1/88"));
+        // Y removes it: marked, its notes kept.
+        app.handle_key(KeyCode::Char('d'));
+        app.handle_key(KeyCode::Char('y'));
+        assert!(!app.mode_select.has_resume());
+        assert!(app.resumable.is_none());
+        assert!(app.test_sessions[0].dismissed);
+        assert_eq!(app.test_sessions[0].completed_notes.len(), 1);
+        assert_eq!(app.state(), AppState::ModeSelect);
+    }
+
+    #[test]
+    fn test_d_removes_a_profiling_from_the_menu() {
+        let (_dir, root, mut app) = app_with_partial_profile(10, 0);
+        assert!(app.mode_select.is_resume_profiling_selected());
+        app.handle_key(KeyCode::Char('d'));
+        app.handle_key(KeyCode::Char('y'));
+        assert!(app.resumable_profile.is_none());
+        assert!(!app.mode_select.is_resume_profiling_selected());
+        // Saved: not offered again on opening the file.
+        let file = app.current_file.clone().unwrap();
+        app.open_file(file.clone());
+        assert!(app.resumable_profile.is_none());
+        let folder = PianoProfile::dir_for_tuning_file_in(root.path(), &file.file_name());
+        let kept = PianoProfile::list_in(&folder).unwrap();
+        assert_eq!(kept.len(), 1, "the profile is kept");
+        assert!(kept[0].dismissed);
+        assert_eq!(kept[0].progress().0, 10);
     }
 
     #[test]

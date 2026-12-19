@@ -114,6 +114,10 @@ pub struct Session {
     /// every note (and sessions saved before the threshold existed).
     #[serde(default)]
     pub touch_up: Option<f32>,
+    /// Removed from the menu (`D` on "Resume tuning"): no longer offered,
+    /// its notes kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
 }
 
 impl Session {
@@ -132,6 +136,7 @@ impl Session {
             updated_at: now,
             profile_id: None,
             raise_cap: None,
+            dismissed: false,
             tuning_file_id: None,
             touch_up: None,
         }
@@ -228,16 +233,23 @@ impl Session {
         }
     }
 
-    /// The most recently updated unfinished session of tuning file
-    /// `file_id`, among `sessions`.
+    /// The session of tuning file `file_id` to offer as "Resume tuning",
+    /// among `sessions`: its most recently updated one, if unfinished and
+    /// not removed from the menu. Once a newer session is finished, an
+    /// older one left unfinished isn't offered again (19 Dec. 2026: a
+    /// Worst Notes First of 11 Dec. came back when the full tuning after
+    /// it was finished). A Worst Notes First still on its first note
+    /// doesn't count (see [`Self::is_resumable`]).
     pub fn latest_unfinished_for<'a>(
         sessions: &'a [Session],
         file_id: &str,
     ) -> Option<&'a Session> {
         sessions
             .iter()
-            .filter(|s| s.is_resumable() && s.tuning_file_id.as_deref() == Some(file_id))
+            .filter(|s| s.tuning_file_id.as_deref() == Some(file_id))
+            .filter(|s| !(s.mode == TuningMode::Profile && s.current_note_index == 0))
             .max_by_key(|s| s.updated_at)
+            .filter(|s| s.is_resumable() && !s.dismissed)
     }
 
     /// Load the most recent incomplete session.
@@ -614,5 +626,51 @@ mod tests {
         assert!(profile.is_resumable(), "one note tuned: resumable");
         let sessions = vec![profile];
         assert!(Session::latest_unfinished_for(&sessions, "piano").is_some());
+    }
+
+    #[test]
+    fn only_the_files_latest_session_is_offered_unless_removed() {
+        let at = |m: u32| {
+            chrono::DateTime::parse_from_rfc3339(&format!("2026-12-{m:02}T12:00:00Z"))
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        // 11 Dec.: a Worst Notes First left after one note; 12-19 Dec.: a
+        // full tuning, finished.
+        let mut worst = Session::new(TuningMode::Profile, 439.4);
+        worst.tuning_file_id = Some("piano".into());
+        worst.complete_note("A0", 0.5);
+        worst.updated_at = at(11);
+        let mut full = Session::new(TuningMode::Concert, 439.4);
+        full.tuning_file_id = Some("piano".into());
+        full.updated_at = at(12);
+        let sessions = vec![worst.clone(), full.clone()];
+        assert_eq!(
+            Session::latest_unfinished_for(&sessions, "piano").map(|s| s.mode),
+            Some(TuningMode::Concert),
+            "the full tuning, under way"
+        );
+        full.current_note_index = 88;
+        full.updated_at = at(19);
+        let sessions = vec![worst.clone(), full.clone()];
+        assert!(
+            Session::latest_unfinished_for(&sessions, "piano").is_none(),
+            "finished: the older one isn't offered again"
+        );
+        // A Worst Notes First started and left on its first note doesn't
+        // hide the one before it.
+        let mut empty = Session::new(TuningMode::Profile, 439.4);
+        empty.tuning_file_id = Some("piano".into());
+        empty.updated_at = at(20);
+        let sessions = vec![worst.clone(), empty];
+        assert!(Session::latest_unfinished_for(&sessions, "piano").is_some());
+        // Removed from the menu.
+        worst.dismissed = true;
+        assert!(Session::latest_unfinished_for(&[worst.clone()], "piano").is_none());
+        let json = serde_json::to_string(&worst).unwrap();
+        assert!(json.contains("\"dismissed\":true"), "{json}");
+        let kept: Session = serde_json::from_str(&json).unwrap();
+        assert!(kept.dismissed);
+        assert_eq!(kept.completed_notes.len(), 1, "its notes kept");
     }
 }
