@@ -375,7 +375,7 @@ pub struct Report {
     pub beats_measurable: bool,
     /// What to touch up (empty: nothing).
     pub advice: Vec<Advice>,
-    /// Below C3, two strings: partials 2-5 of string 1 minus string 2's
+    /// Two strings: partials 2-5 of string 1 minus string 2's
     /// (partial number, cents), what the unison's beats come from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overtone_gaps: Vec<(u8, f64)>,
@@ -384,7 +384,7 @@ pub struct Report {
     /// at the aims (beats per second).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overtone_beats: Option<(f64, f64)>,
-    /// Below C3, two strings, no compromise: the unison's fastest beat on
+    /// Two strings, no compromise: the unison's fastest beat on
     /// partials 2-5 with the strings lined up on the needle (per second,
     /// partial number), when under [`COMPROMISE_MIN_HZ`]: the overtones
     /// agree.
@@ -451,9 +451,11 @@ impl Report {
         let mut advice = advise(&readings, tolerance);
         // E2, 18 Dec. 2026: strings 0.9 c apart on the needle, the unison
         // beating 5 c: string 1's partials 3-5 ran 3-6 c over string 2's,
-        // its partial 2 4 c under. Neither string beat alone.
+        // its partial 2 4 c under. Neither string beat alone. C3, 19 Dec.
+        // 2026: partial 5 7 c apart, 2.8 beats a second lined up: any note
+        // with two strings, not only the bass.
         let mut overtone_gaps = Vec::new();
-        if midi < BASS_MIDI && strings == 2 {
+        if strings == 2 {
             let of = |n: u8| overtones.iter().find(|o| o.0 == n).map(|o| o.1);
             if let (Some(a), Some(b)) = (of(1), of(2)) {
                 for &(k, ca) in a {
@@ -521,14 +523,20 @@ impl Report {
         self.midi < BASS_MIDI
     }
 
-    /// What this report says of the strings' overtones (below C3, two
-    /// strings), worked out again from its readings and gaps: reports
-    /// saved before the compromise was kept say it too.
+    /// What this report says of the strings' overtones (two strings),
+    /// worked out again from its readings and gaps: reports saved before
+    /// the compromise was kept say it too.
     pub fn overtones(&self) -> Option<Overtones> {
-        if !self.is_bass() || self.overtone_gaps.is_empty() {
+        if self.strings != 2 || self.overtone_gaps.is_empty() {
             return None;
         }
-        if self.readings.iter().any(|r| r.source != ValueSource::Needle) {
+        // Read as the live needle reads: below C3 the needle itself, in
+        // C3-B4 partials 2 and up.
+        if self
+            .readings
+            .iter()
+            .any(|r| !matches!(r.source, ValueSource::Needle | ValueSource::Upper))
+        {
             return None;
         }
         if let Some((aims, c)) = compromise_aims(&self.readings, &self.overtone_gaps, self.target_hz)
@@ -1568,6 +1576,24 @@ mod tests {
         );
         // Readings not from the needle (before 18 Dec.): nothing said.
         r.readings[0].source = ValueSource::Model;
+        assert_eq!(r.overtones(), None);
+        // C3, 19 Dec. 2026: two strings above the bass, read as the live
+        // needle reads there (partials 2 and up); partial 5 7 c apart.
+        r.midi = 48;
+        r.target_hz = 130.81;
+        for x in r.readings.iter_mut() {
+            x.source = ValueSource::Upper;
+            x.cents = 0.0;
+        }
+        r.overtone_gaps = vec![(2, -0.4), (3, 2.2), (4, 1.8), (5, 7.3)];
+        assert!(
+            matches!(r.overtones(), Some(Overtones::Compromise { aims, now_hz, best_hz })
+                if aims[0].1 < 0.0 && aims[1].1 > 1.0 && now_hz > 2.5 && best_hz < 1.1),
+            "{:?}",
+            r.overtones()
+        );
+        // Three strings: no compromise between two.
+        r.strings = 3;
         assert_eq!(r.overtones(), None);
     }
 

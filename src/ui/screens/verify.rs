@@ -291,7 +291,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         // E2 to B2, Dec. 2026: no string beat alone on partials 2-5; the
         // unison's beats (1.4 to 5 c) came from overtones that don't line
         // up between the two strings, the needle reading them together.
-        let text = if report.is_bass() {
+        let text = if report.is_bass() || !report.overtone_gaps.is_empty() {
             "The unison beats although the needle reads the strings together: their overtones don't line up (the strings differ), no peg position lines them all up. Each string is in tolerance, it can stay."
         } else {
             "The unison beats although each string reads close: listen, and touch up if needed."
@@ -321,8 +321,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Theme::in_tune(),
         )));
     }
-    if report.is_bass()
-        && !report.overtone_gaps.is_empty()
+    if !report.overtone_gaps.is_empty()
         && (report.overtone_beats.is_some() || (report.advice.is_empty() && report.unison_beats()))
     {
         let gaps: Vec<String> = report
@@ -469,7 +468,7 @@ fn when(report: &Report) -> String {
 }
 
 /// Under the needle while a note is tuned: what its last verification
-/// says of its two bass strings' overtones, and when it was made. The
+/// says of its two strings' overtones, and when it was made. The
 /// needle's target stays the curve's: a compromise's aims are read off it.
 pub fn stored_advice(report: &Report) -> Option<Line<'static>> {
     let from = format!("verification of {}", when(report));
@@ -651,7 +650,14 @@ mod tests {
             t.contains("Left string's overtones against the right one's: partial 2 -3.9 c, partial 3 +2.6 c, partial 4 +5.2 c, partial 5 +5.9 c."),
             "{t}"
         );
+        // C3, 19 Dec. 2026: two strings above the bass, overtones apart.
+        r.midi = 48;
+        let t = lines_of(&r);
+        assert!(t.contains("overtones don't line up"), "{t}");
+        assert!(t.contains("Left string's overtones"), "{t}");
+        // Without the strings' overtones: listen.
         r.midi = 60;
+        r.overtone_gaps.clear();
         let t = lines_of(&r);
         assert!(!t.contains("overtones don't line up"), "{t}");
         assert!(t.contains("listen, and touch up"), "{t}");
