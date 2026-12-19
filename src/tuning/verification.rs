@@ -372,8 +372,9 @@ pub struct Report {
     /// (partial number, cents), what the unison's beats come from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overtone_gaps: Vec<(u8, f64)>,
-    /// With a compromise advised: the unison's fastest beat on partials
-    /// 2-5 now, and at the aims (beats per second).
+    /// With a compromise (advised, or already made): the unison's fastest
+    /// beat on partials 2-5 with the strings lined up on the needle, and
+    /// at the aims (beats per second).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overtone_beats: Option<(f64, f64)>,
     /// Where the takes were kept, if they were.
@@ -442,24 +443,9 @@ impl Report {
             }
         }
         let mut overtone_beats = None;
-        if let (Some(c), [r1, r2]) = (compromise(&overtone_gaps, target_hz), &readings[..]) {
-            if r1.string == 1 && r2.string == 2 {
-                let apart = r1.cents - r2.cents + c.shift;
-                let aims = [AIM_CENTS + apart / 2.0, AIM_CENTS - apart / 2.0];
-                advice = [r1, r2]
-                    .iter()
-                    .zip(aims)
-                    .map(|(r, aim)| (r, (aim * 2.0).round() / 2.0))
-                    .filter(|(r, aim)| (r.cents - aim).abs() > 0.5)
-                    .map(|(r, aim)| Advice {
-                        string: r.string,
-                        now: r.cents,
-                        aim,
-                        reason: Reason::Overtones,
-                    })
-                    .collect();
-                overtone_beats = Some((c.now_hz, c.best_hz));
-            }
+        if let Some((a, beats)) = compromise_advice(&readings, &overtone_gaps, target_hz) {
+            advice = a;
+            overtone_beats = Some(beats);
         }
         Self {
             note: note.to_string(),
@@ -509,6 +495,9 @@ impl Report {
 pub const COMPROMISE_MIN_HZ: f64 = 1.0;
 /// The compromise must bring the fastest beat under this share of it now.
 pub const COMPROMISE_GAIN: f64 = 0.7;
+/// A string this close to its compromise aim (cents) is left: the
+/// unison's slowest beat is found by ear around it.
+pub const COMPROMISE_SLACK: f64 = 1.0;
 /// Nor is a shift under this (cents) worth advising.
 pub const COMPROMISE_MIN_SHIFT: f64 = 2.0;
 
@@ -555,6 +544,39 @@ pub fn compromise(gaps: &[(u8, f64)], f0: f64) -> Option<Compromise> {
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+/// The touch-ups for two strings whose overtones run apart (see
+/// [`compromise`]), judged from the strings lined up on the needle, so that
+/// strings already at the compromise stay there (D#2, 18 Dec. 2026: brought
+/// to +5.0 / -3.9, they were sent back to +0.5). With the beats per second
+/// lined up and at the aims; `None` when no compromise is worth it.
+pub fn compromise_advice(
+    readings: &[StringReading],
+    gaps: &[(u8, f64)],
+    target_hz: f64,
+) -> Option<(Vec<Advice>, (f64, f64))> {
+    let [r1, r2] = readings else { return None };
+    if (r1.string, r2.string) != (1, 2) {
+        return None;
+    }
+    let d = r1.cents - r2.cents;
+    let lined_up: Vec<(u8, f64)> = gaps.iter().map(|&(k, g)| (k, g - d)).collect();
+    let c = compromise(&lined_up, target_hz)?;
+    let aims = [AIM_CENTS + c.shift / 2.0, AIM_CENTS - c.shift / 2.0];
+    let advice = [r1, r2]
+        .iter()
+        .zip(aims)
+        .map(|(r, aim)| (r, (aim * 2.0).round() / 2.0))
+        .filter(|(r, aim)| (r.cents - aim).abs() > COMPROMISE_SLACK)
+        .map(|(r, aim)| Advice {
+            string: r.string,
+            now: r.cents,
+            aim,
+            reason: Reason::Overtones,
+        })
+        .collect();
+    Some((advice, (c.now_hz, c.best_hz)))
 }
 
 /// Which strings to touch up, and where to bring them.
@@ -1358,6 +1380,35 @@ mod tests {
         assert_eq!(report.advice[0].string, 2);
         assert!(report.unison_cents.is_some());
         assert!(!report.is_ok());
+    }
+
+    #[test]
+    fn strings_at_the_compromise_stay_there() {
+        let reading = |string, cents| StringReading {
+            string,
+            cents,
+            source: ValueSource::Needle,
+            apart: None,
+        };
+        // D#2, 18 Dec. 2026, 18h25: lined up on the needle.
+        let (advice, (now, best)) = compromise_advice(
+            &[reading(1, -0.69), reading(2, 0.66)],
+            &[(2, -1.4), (3, -5.2), (4, -9.0), (5, -13.4)],
+            77.24,
+        )
+        .expect("a compromise");
+        let aims: Vec<(u8, f64)> = advice.iter().map(|a| (a.string, a.aim)).collect();
+        assert_eq!(aims, vec![(1, 5.0), (2, -4.0)]);
+        assert!(advice.iter().all(|a| a.reason == Reason::Overtones));
+        assert!(now > 2.5 && best < 1.0, "{now} {best}");
+        // 18h30: brought there; they were sent back to +0.5.
+        let (advice, _) = compromise_advice(
+            &[reading(1, 4.99), reading(2, -3.9)],
+            &[(2, 8.5), (3, 5.1), (4, 1.5), (5, -3.2)],
+            77.24,
+        )
+        .expect("still the compromise");
+        assert!(advice.is_empty(), "{advice:?}");
     }
 
     #[test]

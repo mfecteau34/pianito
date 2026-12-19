@@ -234,7 +234,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Theme::muted(),
         )));
     }
-    if report.advice.is_empty() && report.unison_beats() {
+    if report.advice.is_empty() && report.unison_beats() && report.overtone_beats.is_none() {
         // E2 to B2, Dec. 2026: no string beat alone on partials 2-5; the
         // unison's beats (1.4 to 5 c) came from overtones that don't line
         // up between the two strings, the needle reading them together.
@@ -245,7 +245,14 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         };
         lines.push(Line::from(Span::styled(text, Theme::warning())));
     }
-    if let Some((now, best)) = report.overtone_beats {
+    if let (Some((now, best)), true) = (report.overtone_beats, report.advice.is_empty()) {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "The strings sit at the compromise for their overtones, which run apart: about {best:.1} beats a second in the unison, {now:.1} lined up on the needle. It can stay: [Enter] to go on."
+            ),
+            Theme::in_tune(),
+        )));
+    } else if let Some((now, best)) = report.overtone_beats {
         lines.push(Line::from(Span::styled(
             format!(
                 "The two strings' overtones run apart: lined up on the needle, the unison beats up to {now:.1} times a second; at these aims, about {best:.1}. The needle is only a guide here: finish by ear, where the unison beats slowest."
@@ -571,6 +578,24 @@ mod tests {
         assert!(t.contains("partial 5 -12.5 c"), "{t}");
         assert!(!t.contains("it can stay"), "{t}");
         assert!(touch_up_hint(2, Some(&r), 2).contains("unison beats slowest"));
+    }
+
+    #[test]
+    fn strings_at_the_compromise_are_told_they_can_stay() {
+        let mut r = report(vec![]);
+        r.midi = 39;
+        r.strings = 2;
+        r.readings.truncate(2);
+        r.unison_cents = None;
+        r.unison_gap = Some(4.8);
+        r.beats_measurable = true;
+        r.overtone_gaps = vec![(2, 8.5), (3, 5.1), (4, 1.5), (5, -3.2)];
+        r.overtone_beats = Some((3.0, 0.8));
+        let t = lines_of(&r);
+        assert!(t.contains("sit at the compromise"), "{t}");
+        assert!(t.contains("It can stay"), "{t}");
+        assert!(!t.contains("the needle reads the strings together"), "{t}");
+        assert!(t.contains("partial 2 +8.5 c"), "{t}");
     }
 
     #[test]
