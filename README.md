@@ -200,10 +200,11 @@ Flags:
   hard to hear, most of all with a fan or other machine running; the needle
   reads a single string to about a cent. The note is saved against its own
   target. Saved in the tuning file; also in its Options form ("Unisons").
-- `--verify` checks each note once tuned: every string, then the unison
+- `--verify` offers to check each note once tuned: after its last string,
+  a short "tuned" screen offers `V`, and every string, then the unison
   (up to A5), is recorded for a few seconds and analysed with more time than the needle
   has (see [Verify note](#verify-note)); a report says which string to
-  touch up. `--no-verify` turns it off. Saved in the tuning file; also in
+  touch up. `--no-verify` turns it off (notes go on at once). Saved in the tuning file; also in
   its Options form ("Verify note"), and it can be turned on or off during
   a session (`O`).
 - `--keep-recordings` keeps the takes of `--verify` as WAV files, with the
@@ -308,7 +309,7 @@ Tuning files are JSON files in the pianito data directory
 | `O` | Options. On the tuning-file list and the menu: the Options form (with what is in use under it: audio input, config file, profiles folder). During a session (profiling, tuning...): the options in use; the tolerance, touch-up threshold, unisons, Verify note, Keep recordings and lock beep can still change (`↑/↓` choose, `←/→` change, saved in the tuning file at once; unisons from the next note), the others are greyed: change them from the menu. `O` or `Esc` closes it. The audio input line carries a level meter (bar filling left to right from -60 to 0 dB, yellow from -12 dB, red from -3 dB: about to clip) and the background noise (the quietest level of the last 5 s): tap a microphone to see whether it is the one pianito hears |
 | `S` | Skip current note (on the Quick Tune calibration screen: skip calibration, use the configured A4 reference) |
 | `F` | During a tuning session: fix a note put out of tune by mistake (the wrong pin turned). Pick any note from the list (`Left`/`Right` one key, round the keyboard: left of A0 is C8; `PgUp`/`PgDn` an octave), `Enter`: all its strings are tuned again to this session's target, then you are back at the session's note. The session's order, position and completed notes don't change. `B`/`Space` stay within the fixed note; `Esc` comes back at once. In a pitch-raise session the target is at most the cap above the profile's reading (no start pitch is read again), unless "Raise limit" is set to ignore in the form |
-| `V` | During a tuning session: verify a note (any, the option on or off), touch it up if needed, then come back to the session's note (see Verify note below) |
+| `V` | During a tuning session: verify a note (any, the option on or off), then fix it (`F` on its report) or come back to the session's note (see Verify note below) |
 | `Esc` | Back: from a tuning session, calibration, profiling or the end screen to the menu (a tuning session is saved, and the menu's "Resume tuning" continues it where it was; during a fix, the first `Esc` ends the fix); from the menu to the tuning files |
 | `Q` | Quit (progress is saved after each confirmed note, and again on quitting) |
 
@@ -381,8 +382,13 @@ stretch = "railsback"
 ### Verify note
 
 With `--verify` (or "Verify note" in the Options), confirming a note's last
-string doesn't move on at once. The needle gives way to a short series of
-takes, shown step by step in its place:
+string doesn't move on at once: a short "tuned" screen shows each
+string's last reading (by ear, the later strings are read with the first
+sounding: "right string, with the left"), and offers `V` to verify the
+note, `N` to go on to the next note with the needle's value, or `B` back
+to its strings. A fix ("Fix a note", `F`) always ends on it, the option on
+or off, with `Enter` back to the session instead of `N`. `V` gives the
+needle's place to a short series of takes, shown step by step:
 
 1. `Space`, then strike: the left string alone (mute the others as
    asked), struck once, firmly, left to ring. The take lasts 1 s more than
@@ -464,11 +470,18 @@ beats slowest (D#2: +5.0 / -4.0, from 2.8 beats a second to 0.8). The
 compromise is judged from the strings lined up on the needle, so strings
 already there (within 1 c of their aims) are told they can stay rather
 than sent back to the target. The needle's target stays the curve's: the aims are read off
-it. Picking a string from such a report (1 or 2) keeps both aims on the
-status line while tuning (a status line too long for the bottom
-border takes the rows above it), so both strings can be brought there before
-verifying again ([Space], then the other string's number on that
-verification's first screen).
+it.
+
+Each report is kept as its note's latest, with the tuning file (in
+`verifications/` next to the tuning files), from one session to the
+next: the gaps between two strings' partials don't move when a string is
+tuned (D#2: within 1 c across takes), so a verification made before
+tuning gives aims that hold after. Whenever that note is tuned again, in
+a session or a fix, a line under the needle gives both aims and which
+verification they come from ("Compromise (verification of 18 Dec.
+18h25): left string +5.0 c, right string -4.0 c, each alone on the
+needle; then both, stop where the unison beats slowest"), or says the
+overtones agree. Not in a pitch raise, whose targets are capped.
 When the fastest beat lined up on the needle is once a second or less,
 the report says the overtones agree, with that beat and its partial: no
 compromise needed, the needle's aims stand (C#2: 0.9 a second, partial 5).
@@ -484,7 +497,7 @@ The report takes the meter's place:
    2 center     -0.9 c   1.4 c below the others
    3 right      +0.8 c   ok
 
- Touch up the center string (2): bring it up to about +0.5 c on the needle, finishing upward.
+ Touch up the center string: bring it up to about +0.5 c on the needle, finishing upward.
 ```
 
 A reading may carry a tag, explained in a legend under the report:
@@ -507,27 +520,26 @@ the gap between strings that makes a unison beat).
 The strings inside the tolerance are grouped, and the largest group sets
 the level the others go to, so the fewest strings move; when most strings
 are off, everything goes to +0.5 c (strings settle down after tuning).
-`Enter` records the note with the verified value (the unison's, or the
-strings' mean above A5) and the
-whole report; `1`-`3` goes straight to that string alone (the others are
-not tuned again; the needle aims at the note's target, as the advice), and
-its `Space` verifies the whole note again; `B` records the unison again
-alone (a take gone wrong: a mute left in), keeping the strings' takes
-(above A5, the last string's take);
-`V` verifies again from the start. `1`-`3` work at any point of a
-verification, not only on the report: picked before a new report, the
-string gets the last report's advice; `Esc` returns to the needle (`Space`
-verifies again); `S` (before the takes) skips verifying this note. Not in
-a pitch raise, which aims above on purpose.
+On the report of the session's own note, `N` counts it done with the
+verified value (the unison's, or the strings' mean above A5) and the
+whole report, and moves on; `Enter` tunes it again from its first string,
+with the report's compromise, if any, under the needle. On the report of
+another note, `F` fixes that note at once (no list), with its compromise
+under the needle, and `Enter` comes back to the session's note, the
+report kept on the note if the session tuned it (its value becomes the
+verified one). Either way `B` records the unison again alone (a take gone
+wrong: a mute left in), keeping the strings' takes (above A5, the last
+string's take); `V` verifies again from the start; `Esc` leaves (back to
+the needle, or to the session's note from a detour). Not in a pitch
+raise, which aims above on purpose.
 
 `V` during a session verifies any note, the option on or off: a detour,
 like "Fix a note" (`F`). The list opens on the note just tuned
-(`Left`/`Right`, `PgUp`/`PgDn` for another); `Enter` starts the takes. A
-touch-up (`1`-`3`) stays in the detour and verifies again; `Enter` on the
-report keeps it on the note (its value becomes the verified one, if the
-session tuned it) and comes back to the session's note, where it was;
-`Esc` comes back at once. Within a fix, `V` verifies the note being fixed;
-with "Verify note" on, a fix ends with a verification.
+(`Left`/`Right`, `PgUp`/`PgDn` for another); `Enter` starts the takes.
+Verifying the session's own note this way (to see whether its strings
+need a compromise before tuning it) gives its report `N` and `Enter`:
+`Enter` comes back to it in the session, the compromise under the
+needle. Within a fix, `V` verifies the note being fixed.
 
 ### Profile Piano and Worst Notes First
 

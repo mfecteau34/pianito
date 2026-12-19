@@ -35,8 +35,6 @@ pub enum StatusId {
     /// A tuning was refused: the stretch mode needs a profile curve that
     /// isn't available.
     StretchUnavailable,
-    /// "Verify note" sent a string back for a touch-up: where to bring it.
-    TouchUp,
 }
 
 /// Display severity, driving status-line styling.

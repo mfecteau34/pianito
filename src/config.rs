@@ -49,9 +49,9 @@ pub struct Args {
     #[arg(long)]
     pub no_beep: bool,
 
-    /// After each note, record every string and the unison and check them
-    /// with a slower, more reliable analysis; a report tells which string
-    /// to touch up. Saved in the tuning file.
+    /// After each note, offer to verify it: every string and the unison
+    /// recorded and checked with a slower, more reliable analysis; a report
+    /// tells which string to touch up. Saved in the tuning file.
     #[arg(long, conflicts_with = "no_verify")]
     pub verify: bool,
 

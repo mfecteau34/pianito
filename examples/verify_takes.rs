@@ -6,6 +6,9 @@
 //!          the report "Verify note" would show for a folder of takes named
 //!          as `enregistre-note` names them (NOTE_silence, NOTE_corde1...,
 //!          NOTE_unisson) or as pianito keeps them (NOTE_string1, NOTE_unison).
+//!          With `--keep VERIFICATIONS.json` after them, the report is also
+//!          kept there as its note's latest (dated from the folder's
+//!          `<date>-<note>/<HHhMM>` names, as pianito keeps them).
 
 use pianito::audio::verify::analyze_take;
 
@@ -59,7 +62,30 @@ fn report(args: &[String]) {
             pianito::audio::verify::analyze_take(&x, sr, midi, target, silence.as_deref()),
         ));
     }
-    let r = Report::build(note, midi, target, strings, tolerance, &analyses);
+    let mut r = Report::build(note, midi, target, strings, tolerance, &analyses);
+    if let (Some("--keep"), Some(store)) = (args.get(5).map(String::as_str), args.get(6)) {
+        let canonical = folder.canonicalize().expect("folder");
+        let time = canonical.file_name().and_then(|t| t.to_str()).expect("HHhMM");
+        let day = canonical
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|d| d.to_str())
+            .map(|d| d[..10].to_string())
+            .expect("YYYY-MM-DD-note");
+        let at = chrono::NaiveDateTime::parse_from_str(&format!("{day} {time}"), "%Y-%m-%d %Hh%M")
+            .expect("a date");
+        use chrono::TimeZone;
+        r.at = chrono::Local
+            .from_local_datetime(&at)
+            .single()
+            .expect("a local time")
+            .with_timezone(&chrono::Utc);
+        r.recordings = Some(canonical.display().to_string());
+        let path = std::path::Path::new(store);
+        let mut kept = pianito::tuning::verification::Verifications::load(path);
+        kept.keep(r.clone());
+        kept.save(path).expect("kept");
+    }
     let readings: Vec<String> = r
         .readings
         .iter()

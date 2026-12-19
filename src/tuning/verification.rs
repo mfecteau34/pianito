@@ -520,6 +520,32 @@ impl Report {
     pub fn is_bass(&self) -> bool {
         self.midi < BASS_MIDI
     }
+
+    /// What this report says of the strings' overtones (below C3, two
+    /// strings), worked out again from its readings and gaps: reports
+    /// saved before the compromise was kept say it too.
+    pub fn overtones(&self) -> Option<Overtones> {
+        if !self.is_bass() || self.overtone_gaps.is_empty() {
+            return None;
+        }
+        if self.readings.iter().any(|r| r.source != ValueSource::Needle) {
+            return None;
+        }
+        if let Some((aims, c)) = compromise_aims(&self.readings, &self.overtone_gaps, self.target_hz)
+        {
+            return Some(Overtones::Compromise {
+                aims,
+                now_hz: round1(c.now_hz),
+                best_hz: round1(c.best_hz),
+            });
+        }
+        lined_up_fastest(&self.readings, &self.overtone_gaps, self.target_hz)
+            .filter(|&(hz, _)| hz <= COMPROMISE_MIN_HZ)
+            .map(|(hz, partial)| Overtones::Agree {
+                hz: round1(hz),
+                partial,
+            })
+    }
 }
 
 /// The unison's fastest beat (per second) worth splitting: below that, the
@@ -588,20 +614,12 @@ pub fn compromise_advice(
     gaps: &[(u8, f64)],
     target_hz: f64,
 ) -> Option<(Vec<Advice>, (f64, f64))> {
-    let [r1, r2] = readings else { return None };
-    if (r1.string, r2.string) != (1, 2) {
-        return None;
-    }
-    let d = r1.cents - r2.cents;
-    let lined_up: Vec<(u8, f64)> = gaps.iter().map(|&(k, g)| (k, g - d)).collect();
-    let c = compromise(&lined_up, target_hz)?;
-    let aims = [AIM_CENTS + c.shift / 2.0, AIM_CENTS - c.shift / 2.0];
-    let advice = [r1, r2]
+    let (aims, c) = compromise_aims(readings, gaps, target_hz)?;
+    let advice = readings
         .iter()
         .zip(aims)
-        .map(|(r, aim)| (r, (aim * 2.0).round() / 2.0))
-        .filter(|(r, aim)| (r.cents - aim).abs() > COMPROMISE_SLACK)
-        .map(|(r, aim)| Advice {
+        .filter(|(r, (_, aim))| (r.cents - aim).abs() > COMPROMISE_SLACK)
+        .map(|(r, (_, aim))| Advice {
             string: r.string,
             now: r.cents,
             aim,
@@ -609,6 +627,48 @@ pub fn compromise_advice(
         })
         .collect();
     Some((advice, (c.now_hz, c.best_hz)))
+}
+
+/// Both strings' aims on the needle (string, cents, rounded to 0.5) for
+/// two strings whose overtones run apart, and the compromise they come
+/// from (see [`compromise_advice`]).
+fn compromise_aims(
+    readings: &[StringReading],
+    gaps: &[(u8, f64)],
+    target_hz: f64,
+) -> Option<([(u8, f64); 2], Compromise)> {
+    let [r1, r2] = readings else { return None };
+    if (r1.string, r2.string) != (1, 2) {
+        return None;
+    }
+    let d = r1.cents - r2.cents;
+    let lined_up: Vec<(u8, f64)> = gaps.iter().map(|&(k, g)| (k, g - d)).collect();
+    let c = compromise(&lined_up, target_hz)?;
+    let round = |v: f64| (v * 2.0).round() / 2.0;
+    Some((
+        [
+            (1, round(AIM_CENTS + c.shift / 2.0)),
+            (2, round(AIM_CENTS - c.shift / 2.0)),
+        ],
+        c,
+    ))
+}
+
+/// What a verification says of two bass strings' overtones, for as long
+/// as the strings stay (their gaps don't move when a string is tuned:
+/// D#2, 18 Dec. 2026, within 1 c across takes).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Overtones {
+    /// They run apart: both strings' aims on the needle (string, cents),
+    /// with the unison's fastest beat lined up and at the aims.
+    Compromise {
+        aims: [(u8, f64); 2],
+        now_hz: f64,
+        best_hz: f64,
+    },
+    /// They agree: the unison's fastest beat lined up (per second, its
+    /// partial).
+    Agree { hz: f64, partial: u8 },
 }
 
 /// The unison's fastest beat on partials 2-5 (per second, and its partial) for two strings lined up on the needle, from `gaps`
@@ -709,6 +769,47 @@ pub fn advise(readings: &[StringReading], tolerance: f64) -> Vec<Advice> {
     }));
     advice.sort_by_key(|a| a.string);
     advice
+}
+
+/// The latest verification of each note of a tuning file, kept from one
+/// session to the next (the compromise between two bass strings holds as
+/// long as the strings do).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Verifications {
+    /// By MIDI number.
+    #[serde(default)]
+    pub reports: std::collections::BTreeMap<u8, Report>,
+}
+
+impl Verifications {
+    /// Read from `path` (none or unreadable: empty).
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Write to `path` (a temporary file, then renamed).
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Keep `report` as its note's latest.
+    pub fn keep(&mut self, report: Report) {
+        self.reports.insert(report.midi, report);
+    }
+
+    /// The latest report of `midi`.
+    pub fn latest(&self, midi: u8) -> Option<&Report> {
+        self.reports.get(&midi)
+    }
 }
 
 /// Where a note's takes are kept: `<root>/<YYYY-MM-DD>-<note>/<HHhMM>/`.
@@ -1430,6 +1531,61 @@ mod tests {
         assert_eq!(report.advice[0].string, 2);
         assert!(report.unison_cents.is_some());
         assert!(!report.is_ok());
+    }
+
+    #[test]
+    fn a_report_says_what_its_overtones_ask_for() {
+        let mut r = Report::build("C#2", 37, 68.757, 2, 2.0, &[]);
+        r.readings = vec![
+            StringReading {
+                source: ValueSource::Needle,
+                ..reading(1, -7.92)
+            },
+            StringReading {
+                source: ValueSource::Needle,
+                ..reading(2, -7.39)
+            },
+        ];
+        // C#2, 19 Dec. 2026, 08h03: they agree.
+        r.overtone_gaps = vec![(2, -0.3), (3, 0.7), (4, -2.1), (5, -5.3)];
+        assert_eq!(
+            r.overtones(),
+            Some(Overtones::Agree {
+                hz: 0.9,
+                partial: 5
+            })
+        );
+        // D#2, 18 Dec. 2026, 18h25: a compromise.
+        r.midi = 39;
+        r.target_hz = 77.24;
+        r.readings[0].cents = -0.69;
+        r.readings[1].cents = 0.66;
+        r.overtone_gaps = vec![(2, -1.4), (3, -5.2), (4, -9.0), (5, -13.4)];
+        assert!(
+            matches!(r.overtones(), Some(Overtones::Compromise { aims, .. }) if aims == [(1, 5.0), (2, -4.0)]),
+            "{:?}",
+            r.overtones()
+        );
+        // Readings not from the needle (before 18 Dec.): nothing said.
+        r.readings[0].source = ValueSource::Model;
+        assert_eq!(r.overtones(), None);
+    }
+
+    #[test]
+    fn verifications_keep_each_notes_latest_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verifications").join("piano.json");
+        let mut v = Verifications::load(&path);
+        assert!(v.reports.is_empty());
+        let mut r = Report::build("C#2", 37, 68.757, 2, 2.0, &[]);
+        v.keep(r.clone());
+        r.tolerance = 3.0;
+        v.keep(r.clone());
+        v.save(&path).unwrap();
+        let back = Verifications::load(&path);
+        assert_eq!(back.reports.len(), 1);
+        assert_eq!(back.latest(37), Some(&r));
+        assert_eq!(back.latest(38), None);
     }
 
     #[test]

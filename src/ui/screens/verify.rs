@@ -10,7 +10,7 @@ use ratatui::{
 use crate::audio::verify::ValueSource;
 use crate::audio::Recorder;
 use crate::tuning::verification::{
-    string_name, Phase, Reason, Report, Room, StringReading, Verification,
+    string_name, Overtones, Phase, Reason, Report, Room, StringReading, Verification,
 };
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
@@ -66,9 +66,19 @@ fn heard_lines(v: &Verification, heard: Option<Heard>, lines: &mut Vec<Line<'sta
     }
 }
 
+/// Where a verification's report leads, by its keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The session's own note: [N] counts it done, [Enter] tunes it again.
+    SessionNote,
+    /// Another note: [F] fixes it, [Enter] goes back to the session.
+    OtherNote,
+}
+
 /// The panel for `v` as it stands (`recorder`: for the time left; `heard`:
-/// what the microphone hears, shown before [Space]).
-pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> VerifyPanel {
+/// what the microphone hears, shown before [Space]; `exit`: the report's
+/// keys).
+pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>, exit: Exit) -> VerifyPanel {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let title = |text: String| Line::from(Span::styled(text, Theme::title()));
     let current = v.current();
@@ -77,11 +87,6 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> Ver
             lines.push(title(format!("Verify {} · take {} of {}", v.note, i, n)));
             lines.push(Line::from(take.instruction(v.strings)));
         }
-    };
-    let tune = if v.strings > 1 {
-        format!("[1-{}] Tune that string  ", v.strings)
-    } else {
-        "[1] Tune it  ".to_string()
     };
     let help = match v.phase() {
         Phase::Ready => {
@@ -96,10 +101,7 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> Ver
                 lines.push(Line::from(Span::styled(FIRST_TAKE_HINT, Theme::muted())));
             }
             heard_lines(v, heard, &mut lines);
-            format!(
-                "[Space] Record  {}[B] Previous take  [S] Skip verifying  [Esc] Back to tuning",
-                tune
-            )
+            "[Space] Record  [B] Previous take  [Esc] Leave".to_string()
         }
         Phase::Recording => {
             take_line(&mut lines);
@@ -125,7 +127,7 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> Ver
                     lines.push(Line::from(Span::styled(FIRST_TAKE_HINT, Theme::muted())));
                 }
             }
-            format!("{}[R] Restart this take  [Esc] Back to tuning", tune)
+            "[R] Restart this take  [Esc] Leave".to_string()
         }
         Phase::Problem(problems) => {
             take_line(&mut lines);
@@ -137,13 +139,13 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> Ver
                 )));
             }
             heard_lines(v, heard, &mut lines);
-            format!("[Space] Record it again  {}[G] Keep it anyway  [B] Previous take  [Esc] Back to tuning", tune)
+            "[Space] Record it again  [G] Keep it anyway  [B] Previous take  [Esc] Leave".to_string()
         }
         Phase::Analyzing => {
             lines.push(title(format!("Verify {}", v.note)));
             lines.push(Line::from(""));
             lines.push(Line::from("Analysing the takes..."));
-            format!("{}[Esc] Back to tuning", tune)
+            "[Esc] Leave".to_string()
         }
         Phase::Failed(e) => {
             lines.push(title(format!("Verify {}", v.note)));
@@ -152,22 +154,22 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>) -> Ver
                 format!("! The analysis failed: {}", e),
                 Theme::warning(),
             )));
-            format!(
-                "{}[V] Verify again  [S] Skip verifying  [Esc] Back to tuning",
-                tune
-            )
+            "[V] Verify again  [Esc] Leave".to_string()
         }
         Phase::Done(report) => {
             report_lines(report, &mut lines);
-            if report.strings > 1 {
-                format!(
-                    "[Enter] Done  [1-{}] Touch up that string  [B] Redo the {}  [V] Verify again  [Esc] Back to tuning",
-                    report.strings,
-                    if report.beats_measurable { "unison" } else { "last take" }
-                )
+            let redo = if report.strings > 1 && report.beats_measurable {
+                "unison"
             } else {
-                "[Enter] Done  [1] Touch it up  [B] Redo the take  [V] Verify again  [Esc] Back to tuning"
-                    .to_string()
+                "last take"
+            };
+            match exit {
+                Exit::SessionNote => format!(
+                    "[N] Done, next note  [Enter] Tune it again  [B] Redo the {redo}  [V] Verify again"
+                ),
+                Exit::OtherNote => format!(
+                    "[F] Fix this note  [Enter] Back to the session  [B] Redo the {redo}  [V] Verify again"
+                ),
             }
         }
     };
@@ -260,17 +262,13 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         )));
     } else if report.advice.is_empty() && !report.unison_beats() {
         lines.push(Line::from(Span::styled(
-            "In tune: [Enter] to go on.",
+            "In tune.",
             Theme::in_tune().add_modifier(Modifier::BOLD),
         )));
     }
     for a in &report.advice {
         let which = if report.strings > 1 {
-            format!(
-                "{} string ({})",
-                string_name(a.string, report.strings),
-                a.string
-            )
+            format!("{} string", string_name(a.string, report.strings))
         } else {
             "the note".to_string()
         };
@@ -285,12 +283,6 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
             Theme::warning().add_modifier(Modifier::BOLD),
         )));
     }
-    if !report.advice.is_empty() && report.strings > 1 {
-        lines.push(Line::from(Span::styled(
-            "The number goes straight to that string alone: the others aren't tuned again, and its [Space] verifies again.",
-            Theme::muted(),
-        )));
-    }
     if report.advice.is_empty()
         && report.unison_beats()
         && report.overtone_beats.is_none()
@@ -300,7 +292,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
         // unison's beats (1.4 to 5 c) came from overtones that don't line
         // up between the two strings, the needle reading them together.
         let text = if report.is_bass() {
-            "The unison beats although the needle reads the strings together: their overtones don't line up (the strings differ), no peg position lines them all up. Each string is in tolerance, it can stay: [Enter] to go on."
+            "The unison beats although the needle reads the strings together: their overtones don't line up (the strings differ), no peg position lines them all up. Each string is in tolerance, it can stay."
         } else {
             "The unison beats although each string reads close: listen, and touch up if needed."
         };
@@ -309,7 +301,7 @@ fn report_lines(report: &Report, lines: &mut Vec<Line<'static>>) {
     if let (Some((now, best)), true) = (report.overtone_beats, report.advice.is_empty()) {
         lines.push(Line::from(Span::styled(
             format!(
-                "The strings sit at the compromise for their overtones, which run apart: about {best:.1} beats a second in the unison, {now:.1} lined up on the needle. It can stay: [Enter] to go on."
+                "The strings sit at the compromise for their overtones, which run apart: about {best:.1} beats a second in the unison, {now:.1} lined up on the needle. They can stay."
             ),
             Theme::in_tune(),
         )));
@@ -402,37 +394,6 @@ fn swings(report: &Report, string: u8) -> &'static str {
     }
 }
 
-/// The touch-up line during a compromise: both strings' aims at once, so
-/// both can be tuned before verifying again; the needle's target stays the
-/// curve's, the aims are read off it.
-fn compromise_hint(strings: u8, report: &Report, which: &str, n: u8) -> String {
-    let aims: Vec<String> = report
-        .advice
-        .iter()
-        .map(|a| format!("{} string {:+.1} c", string_name(a.string, strings), a.aim))
-        .collect();
-    let others: Vec<String> = report
-        .advice
-        .iter()
-        .filter(|a| a.string != n)
-        .map(|a| a.string.to_string())
-        .collect();
-    let next = if others.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " (on its first screen, {} for the other string)",
-            others.join(" or ")
-        )
-    };
-    format!(
-        "Compromise: {} on the needle (its target doesn't change). Now {}, then both strings: stop where the unison beats slowest. [Space] verifies again{}",
-        aims.join(", "),
-        which,
-        next
-    )
-}
-
 /// For a string moved to split two strings' overtones: finish by ear.
 fn by_ear(report: &Report, string: u8) -> &'static str {
     if report
@@ -498,29 +459,67 @@ fn source_tag(r: &StringReading) -> String {
     }
 }
 
-/// The touch-up line for string `n` of a note of `strings` strings: where
-/// to bring it, from `report` if there is one.
-pub fn touch_up_hint(strings: u8, report: Option<&Report>, n: u8) -> String {
-    let which = if strings > 1 {
-        format!(
-            "the {} string alone (mute the others)",
-            string_name(n, strings)
-        )
-    } else {
-        "the note".to_string()
-    };
-    if let Some(r) = report.filter(|r| r.advice.iter().any(|a| a.reason == Reason::Overtones)) {
-        return compromise_hint(strings, r, &which, n);
+/// "19 Dec. 09h21": when a report was made, in local time.
+fn when(report: &Report) -> String {
+    report
+        .at
+        .with_timezone(&chrono::Local)
+        .format("%-d %b. %Hh%M")
+        .to_string()
+}
+
+/// Under the needle while a note is tuned: what its last verification
+/// says of its two bass strings' overtones, and when it was made. The
+/// needle's target stays the curve's: a compromise's aims are read off it.
+pub fn stored_advice(report: &Report) -> Option<Line<'static>> {
+    let from = format!("verification of {}", when(report));
+    match report.overtones()? {
+        Overtones::Compromise { aims, best_hz, .. } => Some(Line::from(Span::styled(
+            format!(
+                "Compromise ({from}): left string {:+.1} c, right string {:+.1} c, each alone on the needle; then both, stop where the unison beats slowest (about {best_hz:.1} a second).",
+                aims[0].1, aims[1].1
+            ),
+            Theme::warning(),
+        ))),
+        Overtones::Agree { .. } => Some(Line::from(Span::styled(
+            format!("Overtones agree ({from}): each string to the needle's target."),
+            Theme::muted(),
+        ))),
     }
-    match report.and_then(|r| r.advice.iter().find(|a| a.string == n)) {
-        Some(a) => format!(
-            "Touch-up: {}, {}{}{}, then [Space] verifies again",
-            which,
-            bring(a.now, a.aim),
-            report.map_or("", |r| swings(r, n)),
-            report.map_or("", |r| by_ear(r, n))
-        ),
-        None => format!("Touch-up: {}, then [Space] verifies again", which),
+}
+
+/// After the last string of a note (`readings`: each tuned step's last
+/// reading), before going on: verify it, or not.
+pub fn tuned_panel(
+    note: &str,
+    readings: &[(String, f32)],
+    advice: Option<Line<'static>>,
+    fixing: bool,
+) -> VerifyPanel {
+    let mut lines = vec![
+        Line::from(Span::styled(format!("{note} · tuned"), Theme::title())),
+        Line::from(""),
+    ];
+    for (what, cents) in readings {
+        lines.push(Line::from(format!("  {what:<26}{cents:>+6.1} c")));
+    }
+    if let Some(advice) = advice {
+        lines.push(Line::from(""));
+        lines.push(advice);
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "[V] verifies it: each string alone, then the unison, recorded and analysed.",
+        Theme::muted(),
+    )));
+    let help = if fixing {
+        "[V] Verify it  [Enter] Back to the session  [B] Back to its strings"
+    } else {
+        "[V] Verify it  [N] Done, next note  [B] Back to its strings"
+    };
+    VerifyPanel {
+        lines,
+        help: help.to_string(),
     }
 }
 
@@ -574,7 +573,7 @@ mod tests {
     #[test]
     fn the_first_take_asks_for_the_left_string_and_space() {
         let v = Verification::new("B5", 83, 989.44, 3, 2.0, 48_000, None);
-        let p = panel(&v, &Recorder::new(), None);
+        let p = panel(&v, &Recorder::new(), None, Exit::SessionNote);
         let t = text(&p);
         assert!(
             t.contains("Verify B5 · take 1 of 3"),
@@ -591,12 +590,12 @@ mod tests {
         let mut v = Verification::new("E3", 52, 164.8, 2, 2.0, 48_000, None);
         v.start(&recorder, std::time::Instant::now());
         recorder.push(&vec![0.001f32; 4_800]);
-        let t = text(&panel(&v, &recorder, None));
+        let t = text(&panel(&v, &recorder, None, Exit::SessionNote));
         assert!(t.contains("Listening to the room"), "{t}");
         assert!(!t.contains("Strike!"), "{t}");
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
         recorder.push(&vec![0.001f32; 24_000]);
-        let t = text(&panel(&v, &recorder, None));
+        let t = text(&panel(&v, &recorder, None, Exit::SessionNote));
         assert!(t.contains("Strike!"), "{t}");
         assert!(t.contains("wait about half a second after [Space]"), "{t}");
     }
@@ -693,22 +692,6 @@ mod tests {
         );
         assert!(t.contains("partial 5 -12.5 c"), "{t}");
         assert!(!t.contains("it can stay"), "{t}");
-        let hint = touch_up_hint(2, Some(&r), 2);
-        assert!(
-            hint.contains("Compromise: left string +5.0 c, right string -4.0 c on the needle (its target doesn't change)"),
-            "{hint}"
-        );
-        assert!(
-            hint.contains("Now the right string alone (mute the others)"),
-            "{hint}"
-        );
-        assert!(hint.contains("unison beats slowest"), "{hint}");
-        assert!(hint.contains("1 for the other string"), "{hint}");
-        // Only one string to move: no other string to pick.
-        r.advice.remove(1);
-        let hint = touch_up_hint(2, Some(&r), 1);
-        assert!(hint.contains("left string +5.0 c on the needle"), "{hint}");
-        assert!(!hint.contains("for the other string"), "{hint}");
     }
 
     #[test]
@@ -724,7 +707,7 @@ mod tests {
         r.overtone_beats = Some((3.0, 0.8));
         let t = lines_of(&r);
         assert!(t.contains("sit at the compromise"), "{t}");
-        assert!(t.contains("It can stay"), "{t}");
+        assert!(t.contains("They can stay"), "{t}");
         assert!(!t.contains("the needle reads the strings together"), "{t}");
         assert!(t.contains("partial 2 +8.5 c"), "{t}");
     }
@@ -836,7 +819,7 @@ mod tests {
         assert!(t.contains("2 center"), "{t}");
         assert!(t.contains("1.4 c below the others"), "{t}");
         assert!(
-            t.contains("Touch up the center string (2): bring it up to about +0.5 c"),
+            t.contains("Touch up the center string: bring it up to about +0.5 c"),
             "{t}"
         );
         assert!(!t.contains("unison"), "no unison line above A5: {t}");
@@ -861,7 +844,6 @@ mod tests {
         });
         assert!(t.contains("7.6 c above the target"), "{t}");
         assert!(t.contains("aim their middle"), "{t}");
-        assert!(touch_up_hint(3, Some(&r), 2).contains("aim their middle"));
     }
 
     #[test]
@@ -888,7 +870,7 @@ mod tests {
             lines,
             help: String::new(),
         });
-        assert!(t.contains("In tune: [Enter] to go on."), "{t}");
+        assert!(t.contains("In tune."), "{t}");
     }
 
     #[test]
@@ -908,6 +890,5 @@ mod tests {
         });
         assert!(t.contains("2.1 c above the target"), "{t}");
         assert!(t.contains("bring it down to about +0.5 c"), "{t}");
-        assert!(touch_up_hint(3, Some(&r), 2).contains("bring it down to about +0.5 c"));
     }
 }

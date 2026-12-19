@@ -528,7 +528,7 @@ impl SettingsForm {
             MAX_DEVIATION => "Readings further than this from the target are ignored (10-400; 80 keeps the previous key off the needle).",
             STRETCH => "railsback: generic. register / wide / profile: fitted from the profile (tuning needs one).",
             BEEP => "Beep once when a string enters the in-tune zone.",
-            VERIFY => "After each note, record every string and the unison and check them with a slower, more reliable analysis. A report tells which string to touch up. Can be changed during a session.",
+            VERIFY => "After each note, a short screen offers to verify it ([V]): every string and the unison recorded and checked with a slower, more reliable analysis. A report tells which string to touch up. Off: notes go on at once. Can be changed during a session.",
             KEEP_RECORDINGS => "Keep the takes of Verify note as WAV files, one folder per note and date, in the data folder's recordings (a history of each tuning).",
             MODE => "Mode preselected in the menu.",
             RAISE_CAP => "Pitch raise: the most a note goes up in one session, in cents (1-50; 5 is gentle on old strings).",

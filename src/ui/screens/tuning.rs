@@ -300,6 +300,12 @@ pub struct TuningScreen {
     /// confirmed, the other strings' target. `None` before that, or when it
     /// was confirmed without a reading (the note's target is used then).
     reference_freq: Option<f32>,
+    /// Under the needle: what the note's last verification says to aim
+    /// for (a compromise between two bass strings), with its date.
+    advice: Option<Line<'static>>,
+    /// Each tuned step's last reading (cents from the note's target), for
+    /// the "tuned" screen.
+    readings: Vec<(Option<TuningStep>, f32)>,
 }
 
 /// Readings that must agree for the start pitch to be taken.
@@ -410,7 +416,56 @@ impl TuningScreen {
             unison: UnisonMethod::default(),
             last_freq: None,
             reference_freq: None,
+            advice: None,
+            readings: Vec::new(),
         }
+    }
+
+    /// The line under the needle from the note's last verification
+    /// (`None`: none).
+    pub fn set_advice(&mut self, advice: Option<Line<'static>>) {
+        self.advice = advice;
+    }
+
+    /// Keep this step's last reading (a tuning step, or the note when it
+    /// has one string), replacing an earlier one of the same step.
+    pub fn keep_reading(&mut self) {
+        if self.tuning_step.is_some_and(|s| s.is_muting()) {
+            return;
+        }
+        let Some(cents) = self.note_cents() else {
+            return;
+        };
+        let step = self.tuning_step;
+        self.readings.retain(|(s, _)| *s != step);
+        self.readings.push((step, cents));
+    }
+
+    /// Each tuned step's last reading: what was tuned ("left string",
+    /// "right string, with the left" by ear) and its cents from the
+    /// note's target.
+    pub fn string_readings(&self) -> Vec<(String, f32)> {
+        let by_ear = self.unison == UnisonMethod::Ear;
+        self.readings
+            .iter()
+            .map(|&(step, cents)| {
+                let what = match step {
+                    None => "note".to_string(),
+                    Some(step) => {
+                        let name = step.title().trim_start_matches("Tune ").to_string();
+                        let first = if self.string_count == 3 { "center" } else { "left" };
+                        if step.is_match() && by_ear {
+                            format!("{name}, with the {first}")
+                        } else if step.is_match() {
+                            format!("{name} alone")
+                        } else {
+                            name
+                        }
+                    }
+                };
+                (what, cents)
+            })
+            .collect()
     }
 
     /// Show "Verify note"'s panel instead of the instructions and meter
@@ -442,25 +497,6 @@ impl TuningScreen {
     /// The note's own target (Hz), whatever a matched string is tuned to.
     pub fn note_target(&self) -> f32 {
         self.target_freq
-    }
-
-    /// Back to string `n` (1 = leftmost) of a 2- or 3-string note, for a
-    /// touch-up. Returns `false` when the note has no such string step.
-    pub fn go_to_string(&mut self, n: u8) -> bool {
-        let step = match (self.string_count, n) {
-            (3, 1) => TuningStep::TuneLeft,
-            (3, 2) => TuningStep::TuneCenter,
-            (3, 3) => TuningStep::TuneRight,
-            (2, 1) => TuningStep::TuneBichord,
-            (2, 2) => TuningStep::TuneBichordRight,
-            _ => return false,
-        };
-        self.tuning_step = Some(step);
-        // A touch-up aims at the note's target (the report's advice is
-        // from it), not at another string's reading.
-        self.reference_freq = None;
-        self.new_string();
-        true
     }
 
     /// How the other strings of a unison are tuned (`--unison`).
@@ -761,6 +797,7 @@ impl TuningScreen {
     pub fn next_step(&mut self) -> bool {
         if let Some(step) = self.tuning_step {
             if let Some(next) = step.next() {
+                self.keep_reading();
                 // Unisons by needle: the first string's reading becomes
                 // the other strings' target.
                 if self.unison == UnisonMethod::Needle && step.is_reference() {
@@ -979,6 +1016,32 @@ impl Widget for &TuningScreen {
                     );
                 meter_area.y += 1;
                 meter_area.height -= 1;
+            }
+        }
+        // The note's last verification: what to aim for, under the needle
+        // (two rows when the meter keeps its full height).
+        if let Some(advice) = &self.advice {
+            let rows = if meter_area.height >= TuningLayoutPlan::MIN_FULL_METER_ROWS + 2 {
+                2
+            } else if meter_area.height > 1 {
+                1
+            } else {
+                0
+            };
+            if rows > 0 {
+                meter_area.height -= rows;
+                Paragraph::new(advice.clone())
+                    .alignment(Alignment::Center)
+                    .wrap(Wrap { trim: true })
+                    .render(
+                        Rect {
+                            x: meter_area.x + 1,
+                            y: meter_area.y + meter_area.height,
+                            width: meter_area.width.saturating_sub(2),
+                            height: rows,
+                        },
+                        buf,
+                    );
             }
         }
         if self.shows_mute_level() {
