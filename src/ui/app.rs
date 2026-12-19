@@ -1489,16 +1489,19 @@ impl App {
         let Some(midi) = self.tuning.as_ref().map(TuningScreen::midi) else {
             return;
         };
-        let advice = if raising {
-            None
-        } else {
-            self.verifications()
-                .latest(midi)
-                .and_then(crate::ui::screens::verify::stored_advice)
-        };
+        let advice = if raising { None } else { self.aim_line(midi) };
         if let Some(tuning) = &mut self.tuning {
             tuning.set_advice(advice);
         }
+    }
+
+    /// What to aim for on `midi`: its last verification's unison
+    /// compromise and its chords' aim, apart and together.
+    fn aim_line(&mut self, midi: u8) -> Option<ratatui::text::Line<'static>> {
+        let report = self.verifications().latest(midi).cloned();
+        let tolerance = self.tolerance as f64;
+        let chord = self.chords().aim(midi, tolerance);
+        crate::ui::screens::verify::stored_advice(report.as_ref(), chord.as_ref())
     }
 
     /// Whether the note on screen is the session's own (not a fix of
@@ -1533,8 +1536,7 @@ impl App {
             self.tuning
                 .as_ref()
                 .map(TuningScreen::midi)
-                .and_then(|midi| self.verifications().latest(midi).cloned())
-                .and_then(|r| crate::ui::screens::verify::stored_advice(&r))
+                .and_then(|midi| self.aim_line(midi))
         } else {
             None
         };
@@ -2324,6 +2326,8 @@ impl App {
             if let Some(tuning) = &mut self.tuning {
                 tuning.set_panel(None);
             }
+            // The chord's aim, if any, under the needle now.
+            self.show_stored_advice();
         }
         self.refresh_verify_panel();
     }

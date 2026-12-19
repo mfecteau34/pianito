@@ -9,8 +9,9 @@ use ratatui::{
 
 use crate::audio::verify::ValueSource;
 use crate::audio::Recorder;
+use crate::tuning::chord_advice::ChordAim;
 use crate::tuning::verification::{
-    string_name, Overtones, Phase, Reason, Report, Room, StringReading, Verification,
+    string_name, Overtones, AIM_CENTS, Phase, Reason, Report, Room, StringReading, Verification,
 };
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
@@ -470,20 +471,55 @@ fn when(report: &Report) -> String {
 /// Under the needle while a note is tuned: what its last verification
 /// says of its two strings' overtones, and when it was made. The
 /// needle's target stays the curve's: a compromise's aims are read off it.
-pub fn stored_advice(report: &Report) -> Option<Line<'static>> {
-    let from = format!("verification of {}", when(report));
-    match report.overtones()? {
-        Overtones::Compromise { aims, best_hz, .. } => Some(Line::from(Span::styled(
+pub fn stored_advice(report: Option<&Report>, chord: Option<&ChordAim>) -> Option<Line<'static>> {
+    let from = report.map(|r| format!("verification of {}", when(r)));
+    let overtones = report.and_then(Report::overtones);
+    match (overtones, chord) {
+        (Some(Overtones::Compromise { aims, best_hz, .. }), Some(c)) => {
+            let both = |a: f64| a - AIM_CENTS + c.shift;
+            Some(Line::from(Span::styled(
+                format!(
+                    "Aims, each string alone on the needle: unison L {:+.1} R {:+.1} ({}) · chord {} {:+.1} (every string) · both L {:+.1} R {:+.1}. Then both strings: stop where the unison beats slowest (about {best_hz:.1} a second).",
+                    aims[0].1,
+                    aims[1].1,
+                    from.unwrap_or_default(),
+                    c.chords,
+                    c.shift,
+                    both(aims[0].1),
+                    both(aims[1].1),
+                ),
+                Theme::warning(),
+            )))
+        }
+        (Some(Overtones::Compromise { aims, best_hz, .. }), None) => Some(Line::from(Span::styled(
             format!(
-                "Compromise ({from}): left string {:+.1} c, right string {:+.1} c, each alone on the needle; then both, stop where the unison beats slowest (about {best_hz:.1} a second).",
+                "Compromise ({}): left string {:+.1} c, right string {:+.1} c, each alone on the needle; then both, stop where the unison beats slowest (about {best_hz:.1} a second).",
+                from.unwrap_or_default(),
                 aims[0].1, aims[1].1
             ),
             Theme::warning(),
         ))),
-        Overtones::Agree { .. } => Some(Line::from(Span::styled(
-            format!("Overtones agree ({from}): each string to the needle's target."),
+        (agree, Some(c)) => {
+            let unison = match (agree, &from) {
+                (Some(Overtones::Agree { .. }), Some(f)) => format!(" Overtones agree ({f})."),
+                _ => String::new(),
+            };
+            Some(Line::from(Span::styled(
+                format!(
+                    "Chord {}: every string at {:+.1} c on the needle (its 0 is the model's target).{unison}",
+                    c.chords, c.shift
+                ),
+                Theme::warning(),
+            )))
+        }
+        (Some(Overtones::Agree { .. }), None) => Some(Line::from(Span::styled(
+            format!(
+                "Overtones agree ({}): each string to the needle's target.",
+                from.unwrap_or_default()
+            ),
             Theme::muted(),
         ))),
+        (None, None) => None,
     }
 }
 
@@ -567,6 +603,42 @@ mod tests {
             recordings: None,
             at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn the_line_under_the_needle_tells_each_compromise_and_both() {
+        let chord = ChordAim {
+            shift: -2.5,
+            chords: "C2-E2-G2".into(),
+        };
+        let line = |r: Option<&Report>, c: Option<&ChordAim>| {
+            stored_advice(r, c).map(|l| l.to_string()).unwrap_or_default()
+        };
+        // D#2, 18 Dec. 2026: a unison compromise (+5.0 / -4.0).
+        let mut r = report(vec![]);
+        r.midi = 39;
+        r.target_hz = 77.24;
+        r.strings = 2;
+        r.readings.truncate(2);
+        for (x, c) in r.readings.iter_mut().zip([-0.69, 0.66]) {
+            x.source = crate::audio::verify::ValueSource::Needle;
+            x.cents = c;
+        }
+        r.overtone_gaps = vec![(2, -1.4), (3, -5.2), (4, -9.0), (5, -13.4)];
+        let t = line(Some(&r), None);
+        assert!(t.contains("left string +5.0 c, right string -4.0 c"), "{t}");
+        let t = line(Some(&r), Some(&chord));
+        assert!(t.contains("unison L +5.0 R -4.0"), "{t}");
+        assert!(t.contains("chord C2-E2-G2 -2.5 (every string)"), "{t}");
+        assert!(t.contains("both L +2.0 R -7.0"), "{t}");
+        // The chord alone.
+        let t = line(None, Some(&chord));
+        assert!(t.contains("Chord C2-E2-G2: every string at -2.5 c"), "{t}");
+        // Overtones that agree, and the chord.
+        r.overtone_gaps = vec![(2, -0.3), (3, 0.7), (4, -0.4), (5, -0.5)];
+        let t = line(Some(&r), Some(&chord));
+        assert!(t.contains("every string at -2.5 c") && t.contains("Overtones agree"), "{t}");
+        assert_eq!(line(None, None), "");
     }
 
     #[test]

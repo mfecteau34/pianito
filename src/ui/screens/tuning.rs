@@ -1065,8 +1065,15 @@ impl Widget for &TuningScreen {
         // The note's last verification: what to aim for, under the needle
         // (two rows when the meter keeps its full height).
         if let Some(advice) = &self.advice {
-            let rows = if meter_area.height >= TuningLayoutPlan::MIN_FULL_METER_ROWS + 2 {
-                2
+            // Wrapped length, estimated: up to three rows (unison, chord
+            // and both) when the meter keeps its full height.
+            let width = meter_area.width.saturating_sub(2).max(1) as usize;
+            let needed = advice.width().div_ceil(width).clamp(1, 3) as u16;
+            let room = meter_area
+                .height
+                .saturating_sub(TuningLayoutPlan::MIN_FULL_METER_ROWS);
+            let rows = if room >= 2 {
+                needed.min(room).max(2)
             } else if meter_area.height > 1 {
                 1
             } else {
