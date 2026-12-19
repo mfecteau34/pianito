@@ -250,11 +250,17 @@ fn joint_distance(pairs: &[(u8, u8, f64, f64)], midi: u8, cents: f64) -> f64 {
 /// first. Recording a second chord sharing a note with the first is how
 /// two equally good corrections get told apart ([`deciding_chord`]).
 pub fn corrections(analyses: &[ChordAnalysis]) -> Vec<Correction> {
-    let pairs = fitted(analyses);
-    let mut midis: Vec<u8> = analyses
+    let midis: Vec<u8> = analyses
         .iter()
         .flat_map(|a| a.notes.iter().map(|n| n.midi))
         .collect();
+    corrections_of(&fitted(analyses), midis)
+}
+
+/// [`corrections`] from fitted pairs (lower MIDI, upper MIDI, gap to equal
+/// temperament in cents, trust), for the notes `midis`.
+pub fn corrections_of(pairs: &[(u8, u8, f64, f64)], mut midis: Vec<u8>) -> Vec<Correction> {
+    let pairs = pairs.to_vec();
     midis.sort_unstable();
     midis.dedup();
     let before = joint_distance(&pairs, 0, 0.0);

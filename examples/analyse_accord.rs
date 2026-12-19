@@ -2,12 +2,16 @@
 //! retouche qui l'améliore, d'après un ou plusieurs dossiers
 //! d'enregistre-accord.
 //!
-//! Usage : analyse-accord [DOSSIER ...] [--fichier NOM] [--detail]
+//! Usage : analyse-accord [DOSSIER ...] [--fichier NOM] [--detail] [--garder]
 //!   DOSSIER    dossier d'une prise d'enregistre-accord (contient chord.json) ;
 //!              plusieurs : analysés ensemble, une note étant la même d'un
 //!              accord à l'autre ; défaut : la prise la plus récente
 //!   --fichier  fichier d'accordage (défaut : celui de la prise, sinon le plus récent)
 //!   --detail   montrer toutes les paires de partiels
+//!   --garder   garder ces accords dans la mémoire des accords du fichier
+//!              d'accordage (ce que pianito montre sous l'aiguille et dans
+//!              Verify note) ; chaque accord y remplace un enregistrement
+//!              antérieur des mêmes notes
 //!
 //! Référence : les battements qu'aurait chaque intervalle, à sa première
 //! coïncidence de partiels (5:4 dans une tierce majeure, 6:5 dans une tierce
@@ -17,10 +21,12 @@
 
 use std::path::{Path, PathBuf};
 
-use pianito::audio::verify::analyze_take;
-use pianito::tuning::chord::{note_name, ChordRecord, ChordTake};
+use pianito::tuning::chord::{note_name, Chord, ChordRecord, ChordTake};
+use pianito::tuning::chord_advice::{
+    analyse_takes, ChordAdvice, ChordStore, ChordTakes, KeptChord,
+};
 use pianito::tuning::chord_analysis::{
-    ambiguity, analyse, corrections, deciding_chord, interval_name, ChordAnalysis, NoteTake,
+    ambiguity, corrections, deciding_chord, interval_name, ChordAnalysis,
 };
 use pianito::tuning::tuning_file::{TuningFile, TuningFileStore};
 
@@ -49,20 +55,23 @@ struct Args {
     folders: Vec<PathBuf>,
     file: Option<String>,
     detail: bool,
+    keep: bool,
 }
 
 fn args() -> Result<Args, String> {
-    let usage = "Usage : analyse-accord [DOSSIER ...] [--fichier NOM] [--detail]";
+    let usage = "Usage : analyse-accord [DOSSIER ...] [--fichier NOM] [--detail] [--garder]";
     let mut a = Args {
         folders: Vec::new(),
         file: None,
         detail: false,
+        keep: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
         match x.as_str() {
             "--fichier" => a.file = Some(it.next().ok_or(usage)?),
             "--detail" => a.detail = true,
+            "--garder" => a.keep = true,
             s if s.starts_with('-') => return Err(usage.into()),
             s => a.folders.push(PathBuf::from(s)),
         }
@@ -152,8 +161,24 @@ fn run(a: Args) -> anyhow::Result<()> {
     let mut analyses: Vec<ChordAnalysis> = Vec::new();
     // Lectures de l'aiguille de chaque note, d'après les prises seules.
     let mut readings: Vec<(u8, f64)> = Vec::new();
+    let mut kept = Vec::new();
     for (folder, record) in folders.iter().zip(&records) {
-        analyses.push(chord(folder, record, &target, &mut readings, a.detail)?);
+        let (analysis, k) = chord(folder, record, &target, &mut readings, a.detail)?;
+        analyses.push(analysis);
+        kept.push(k);
+    }
+    if a.keep {
+        let path = store.dir().join("chords").join(tf.file_name());
+        let mut chords = ChordStore::load(&path);
+        for k in kept {
+            chords.keep(k);
+        }
+        chords.save(&path)?;
+        println!("Gardé dans {} :", path.display());
+        for advice in chords.advice(tolerance) {
+            println!("  {} : {}", advice.chords().join(", "), describe(&advice));
+        }
+        println!();
     }
 
     let found = corrections(&analyses);
@@ -254,6 +279,33 @@ fn run(a: Args) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Le conseil gardé, en mots.
+fn describe(a: &ChordAdvice) -> String {
+    match a {
+        ChordAdvice::Aim {
+            midi,
+            shift,
+            before,
+            after,
+            ..
+        } => format!(
+            "{} à {:+.1} c de la cible du modèle (écart au tempérament égal {:.1} -> {:.1} c)",
+            note_name(*midi),
+            shift,
+            before,
+            after
+        ),
+        ChordAdvice::Nothing { .. } => "rien à faire".to_string(),
+        ChordAdvice::Undecided { first, second, .. } => format!(
+            "indécis : {} {:+.1} c ou {} {:+.1} c",
+            note_name(first.midi),
+            first.cents,
+            note_name(second.midi),
+            second.cents
+        ),
+    }
+}
+
 /// Analyse un dossier d'accord et en montre les intervalles.
 fn chord(
     folder: &Path,
@@ -261,7 +313,7 @@ fn chord(
     target: &dyn Fn(u8) -> f64,
     readings: &mut Vec<(u8, f64)>,
     detail: bool,
-) -> anyhow::Result<ChordAnalysis> {
+) -> anyhow::Result<(ChordAnalysis, KeptChord)> {
     let noise = read_mono(&folder.join(&record.silence_file))
         .ok()
         .map(|(n, _)| n);
@@ -280,19 +332,21 @@ fn chord(
         .find(|t| t.take == ChordTake::All)
         .map(|k| read_mono(&folder.join(&k.file)))
         .transpose()?;
-    let notes: Vec<NoteTake> = takes
-        .iter()
-        .map(|(m, (x, sr))| NoteTake {
-            midi: *m,
-            target_hz: target(*m),
-            samples: x,
-            sample_rate: *sr,
-        })
-        .collect();
-    let analysis = analyse(
-        &notes,
-        chord_take.as_ref().map(|(x, sr)| (x.as_slice(), *sr)),
+    let parsed = Chord {
+        midis: record.midis.clone(),
+    };
+    let (analysis, mut kept) = analyse_takes(
+        &ChordTakes {
+            chord: &parsed,
+            sample_rate: record.sample_rate,
+            silence: noise.as_deref(),
+            notes: takes.iter().map(|(m, (x, _))| (*m, x.as_slice())).collect(),
+            all: chord_take.as_ref().map(|(x, _)| x.as_slice()),
+        },
+        target,
     )?;
+    kept.at = record.recorded_at.with_timezone(&chrono::Utc);
+    kept.recordings = Some(folder.to_path_buf());
 
     let name = |i: usize| note_name(record.midis[i]);
     println!(
@@ -305,10 +359,8 @@ fn chord(
         println!("  (pas de prise de l'accord : battements d'après les notes seules)");
     }
     print!("  Notes seules, aiguille :");
-    for (i, (m, (x, sr))) in takes.iter().enumerate() {
-        let reading = analyze_take(x, *sr, *m, target(*m), noise.as_deref())
-            .and_then(|r| r.value(*m, false))
-            .map(|(v, _)| v);
+    for (i, (m, _)) in takes.iter().enumerate() {
+        let reading = kept.readings.iter().find(|r| r.0 == *m).map(|r| r.1);
         if let Some(r) = reading {
             readings.push((*m, r));
         }
@@ -401,5 +453,5 @@ fn chord(
         }
     }
     println!();
-    Ok(analysis)
+    Ok((analysis, kept))
 }

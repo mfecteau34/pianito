@@ -1,6 +1,7 @@
 //! Tuning logic, temperament calculations, and session management.
 
 pub mod chord;
+pub mod chord_advice;
 pub mod chord_analysis;
 pub mod entropy;
 pub mod listen;
