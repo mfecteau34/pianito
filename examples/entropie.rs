@@ -6,7 +6,7 @@
 //! Usage : entropie [--fichier NOM] [--graines N] [--plafond C] [--plafond-grave C]
 //!                  [--sortie DIR] [--rapide]
 //!   --fichier        fichier d'accordage (défaut : le plus récemment utilisé)
-//!   --graines        nombre de calculs indépendants, moyennés (défaut 3)
+//!   --graines        nombre de calculs indépendants, moyennés (défaut 8)
 //!   --plafond        écart maximal (cents) entre la nouvelle cible et l'actuelle
 //!   --plafond-grave  le même pour A0-B1 seulement
 //!   --sortie         dossier de sortie (défaut :
@@ -176,7 +176,7 @@ fn args() -> Result<Args, String> {
     let usage = "Usage : entropie [--fichier NOM] [--graines N] [--plafond C] [--plafond-grave C] [--sortie DIR] [--rapide]";
     let mut a = Args {
         file: None,
-        seeds: 3,
+        seeds: 8,
         cap: None,
         cap_bass: None,
         out: None,
