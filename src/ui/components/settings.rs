@@ -20,6 +20,9 @@ pub const SETTINGS_KEY: char = 'o';
 /// every screen.
 pub const KEY_HINT: &str = " [O] Options  [?] Help ";
 
+/// Under the options: which pianito this is.
+const VERSION_LINE: &str = concat!("pianito ", env!("CARGO_PKG_VERSION"));
+
 /// Overlay open/closed state. `o` opens it from anywhere; while open, only
 /// `o` or `Esc` closes it, and every key is consumed so nothing reaches the
 /// screen underneath.
@@ -315,6 +318,10 @@ impl Widget for SettingsView<'_> {
                 .into_iter()
                 .map(|l| Line::from(Span::styled(l, Theme::muted()))),
             )
+            .chain(std::iter::once(Line::from(Span::styled(
+                VERSION_LINE,
+                Theme::muted(),
+            ))))
             .collect();
         let footer_height = footer.len() as u16;
 
@@ -589,5 +596,6 @@ mod tests {
         assert!(rendered.contains("register"));
         assert!(rendered.contains("--stretch"));
         assert!(rendered.contains("[O] or [Esc] Close"));
+        assert!(rendered.contains("pianito 0.5.0"), "{rendered}");
     }
 }
