@@ -16,6 +16,10 @@ pub enum Version {
     Current,
     /// Every note on the entropy curve.
     Entropy,
+    /// As now, but one note ([`control_note`]) put out of tune on purpose:
+    /// if this can't be told from [`Version::Now`], the listening can't
+    /// tell the others apart either.
+    Control,
 }
 
 impl Version {
@@ -24,6 +28,7 @@ impl Version {
             Version::Now => "maintenant",
             Version::Current => "cibles actuelles",
             Version::Entropy => "entropie",
+            Version::Control => "témoin",
         }
     }
 }
@@ -44,12 +49,40 @@ impl ListenNote {
     /// Cents to move the take by for `version`.
     pub fn shift(&self, version: Version) -> f64 {
         let at = match version {
-            Version::Now => self.now,
+            Version::Now | Version::Control => self.now,
             Version::Current => 0.0,
             Version::Entropy => self.entropy,
         };
         at - self.take
     }
+}
+
+/// The note a [`Version::Control`] puts out of tune: the middle one of
+/// a chord, the upper one of an interval.
+pub fn control_note(notes: usize) -> usize {
+    if notes < 3 {
+        notes.saturating_sub(1)
+    } else {
+        notes / 2
+    }
+}
+
+/// Cents to move each note's take by for `version`; `control` is how far
+/// [`Version::Control`] puts its note out.
+pub fn chord_shifts(notes: &[ListenNote], version: Version, control: f64) -> Vec<f64> {
+    let odd = control_note(notes.len());
+    notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let extra = if version == Version::Control && i == odd {
+                control
+            } else {
+                0.0
+            };
+            n.shift(version) + extra
+        })
+        .collect()
 }
 
 /// Chords to compare, bass first: where the entropy curve differs most
@@ -228,6 +261,27 @@ mod tests {
         assert!((n.shift(Version::Now) + 0.5).abs() < 1e-9);
         assert!((n.shift(Version::Current) - 4.0).abs() < 1e-9);
         assert!((n.shift(Version::Entropy) - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_control_puts_one_note_out() {
+        let n = |now| ListenNote {
+            midi: 48,
+            now,
+            entropy: 5.0,
+            take: 1.0,
+        };
+        let chord = [n(0.0), n(2.0), n(1.0)];
+        assert_eq!(
+            chord_shifts(&chord, Version::Control, 8.0),
+            vec![-1.0, 9.0, 0.0]
+        );
+        assert_eq!(
+            chord_shifts(&chord, Version::Now, 8.0),
+            vec![-1.0, 1.0, 0.0]
+        );
+        assert_eq!(control_note(2), 1);
+        assert_eq!(control_note(4), 2);
     }
 
     #[test]

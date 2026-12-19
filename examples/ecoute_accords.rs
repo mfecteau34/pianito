@@ -7,19 +7,25 @@
 //! le timbre et la tenue sont ceux du piano, et deux versions ne diffèrent
 //! que par la place des notes.
 //!
-//! Usage : ecoute-accords [ACCORD ...] [--tableau FICHIER] [--duree S]
+//! Usage : ecoute-accords [ACCORD ...] [--tableau FICHIER] [--duree S] [--temoin C] [--wav DIR]
 //!   ACCORD      par exemple c2-e2-g2 ou a0-a1 (défaut : une liste du grave à l'aigu)
 //!   --tableau   tableau.csv d'entropie (défaut : le plus récent)
 //!   --duree     durée de chaque accord en secondes (défaut 6)
+//!   --temoin    de combien la version témoin désaccorde sa note (cents, défaut 8)
 //!   --wav DIR   sans jouer : écrire chaque accord en fichiers
-//!               (<accord>_maintenant.wav, _actuelles.wav, _entropie.wav)
+//!               (<accord>_maintenant.wav, _actuelles.wav, _entropie.wav, _temoin.wav)
 //!
 //! Touches :
 //!   haut/bas (ou k/j)  choisir l'accord
 //!   a  cibles actuelles     e  entropie     m  maintenant
 //!   r  arpège (notes l'une après l'autre) ou plaqué
-//!   x  écoute à l'aveugle : 1 et 2 jouent les deux versions dans un ordre
-//!      tiré au hasard, v pour dire laquelle est la meilleure
+//!   t  témoin : comme maintenant, mais une note (celle du milieu, ou celle
+//!      du haut d'un intervalle) désaccordée exprès
+//!   x  écoute à l'aveugle, entropie contre cibles actuelles : 1 et 2 jouent
+//!      les deux versions dans un ordre tiré au hasard, v pour dire laquelle
+//!      est la meilleure
+//!   c  écoute à l'aveugle, témoin contre maintenant (même déroulement) :
+//!      vérifie que l'écoute permet d'entendre une vraie différence
 //!   Espace  arrêter     q  quitter
 
 use std::collections::HashMap;
@@ -33,7 +39,8 @@ use crossterm::{cursor, terminal, QueueableCommand};
 use pianito::audio::AudioOutput;
 use pianito::tuning::chord::{note_name, Chord};
 use pianito::tuning::listen::{
-    common_gain, from_strike, mix, shift, ListenNote, Version, DEFAULT_CHORDS,
+    chord_shifts, common_gain, control_note, from_strike, mix, shift, ListenNote, Version,
+    DEFAULT_CHORDS,
 };
 
 fn read_mono(path: &Path) -> anyhow::Result<(Vec<f32>, u32)> {
@@ -171,15 +178,17 @@ struct Args {
     chords: Vec<String>,
     table: Option<PathBuf>,
     secs: f64,
+    control: f64,
     wav: Option<PathBuf>,
 }
 
 fn args() -> Result<Args, String> {
-    let usage = "Usage : ecoute-accords [ACCORD ...] [--tableau FICHIER] [--duree S] [--wav DIR]";
+    let usage = "Usage : ecoute-accords [ACCORD ...] [--tableau FICHIER] [--duree S] [--temoin C] [--wav DIR]";
     let mut a = Args {
         chords: Vec::new(),
         table: None,
         secs: 6.0,
+        control: 8.0,
         wav: None,
     };
     let mut it = std::env::args().skip(1);
@@ -187,6 +196,13 @@ fn args() -> Result<Args, String> {
         match x.as_str() {
             "--wav" => a.wav = Some(PathBuf::from(it.next().ok_or(usage)?)),
             "--tableau" => a.table = Some(PathBuf::from(it.next().ok_or(usage)?)),
+            "--temoin" => {
+                a.control = it
+                    .next()
+                    .and_then(|v| v.replace(',', ".").parse().ok())
+                    .filter(|v: &f64| v.abs() > 0.0 && v.abs() <= 50.0)
+                    .ok_or(usage)?
+            }
             "--duree" => {
                 a.secs = it
                     .next()
@@ -232,12 +248,19 @@ struct App {
     blind: Option<Blind>,
     message: String,
     takes: HashMap<u8, (Vec<f32>, u32)>,
-    /// (accord, arpège) -> les trois versions, au même gain.
-    renders: HashMap<(usize, bool), [Vec<f32>; 3]>,
+    /// Cents dont le témoin désaccorde sa note.
+    control: f64,
+    /// (accord, arpège) -> les versions de VERSIONS, au même gain.
+    renders: HashMap<(usize, bool), Vec<Vec<f32>>>,
     log: PathBuf,
 }
 
-const VERSIONS: [Version; 3] = [Version::Now, Version::Current, Version::Entropy];
+const VERSIONS: [Version; 4] = [
+    Version::Now,
+    Version::Current,
+    Version::Entropy,
+    Version::Control,
+];
 
 impl App {
     fn take(&mut self, midi: u8) -> anyhow::Result<&(Vec<f32>, u32)> {
@@ -254,7 +277,7 @@ impl App {
         Ok(&self.takes[&midi])
     }
 
-    fn render(&mut self) -> anyhow::Result<&[Vec<f32>; 3]> {
+    fn render(&mut self) -> anyhow::Result<&[Vec<f32>]> {
         let k = (self.selected, self.arpeggio);
         if !self.renders.contains_key(&k) {
             let sr = self.sr;
@@ -265,22 +288,25 @@ impl App {
             };
             let midis = self.chords[self.selected].midis.clone();
             let len = self.len + spread * (midis.len() - 1);
-            let mut three: Vec<Vec<f32>> = Vec::new();
+            let listen: Vec<ListenNote> = midis
+                .iter()
+                .map(|m| self.table.notes[m].0.clone())
+                .collect();
+            let mut all: Vec<Vec<f32>> = Vec::new();
             for v in VERSIONS {
+                let cents = chord_shifts(&listen, v, self.control);
                 let mut notes = Vec::new();
-                for &m in &midis {
-                    let cents = self.table.notes[&m].0.shift(v);
+                for (&m, c) in midis.iter().zip(cents) {
                     let (x, from) = self.take(m)?;
-                    notes.push(shift(x, *from, cents, sr, len));
+                    notes.push(shift(x, *from, c, sr, len));
                 }
-                three.push(mix(&notes, spread, len, sr as usize / 3));
+                all.push(mix(&notes, spread, len, sr as usize / 3));
             }
-            let g = common_gain(&three, 0.6);
-            for r in three.iter_mut() {
+            let g = common_gain(&all, 0.6);
+            for r in all.iter_mut() {
                 r.iter_mut().for_each(|v| *v *= g);
             }
-            let three: [Vec<f32>; 3] = three.try_into().expect("three versions");
-            self.renders.insert(k, three);
+            self.renders.insert(k, all);
         }
         Ok(&self.renders[&k])
     }
@@ -307,7 +333,8 @@ impl App {
         let _ = o.queue(cursor::MoveTo(0, 0));
         let mut s = String::new();
         s += &format!("Écoute des accords — {}\n", self.table.path.display());
-        s += "a cibles actuelles   e entropie   m maintenant   r arpège   x aveugle   Espace arrêter   q quitter\n\n";
+        s += "a cibles actuelles   e entropie   m maintenant   t témoin   r arpège\n";
+        s += "x aveugle entropie/actuelles   c aveugle témoin/maintenant   Espace arrêter   q quitter\n\n";
         for (i, c) in self.chords.iter().enumerate() {
             let mark = if i == self.selected { ">" } else { " " };
             let biggest = c
@@ -338,6 +365,12 @@ impl App {
                 s += &format!("{:5}  {:+8.1}   {:+8.1}\n", note_name(*m), n.now, n.entropy);
             }
         }
+        let odd = c.midis[control_note(c.midis.len())];
+        s += &format!(
+            "témoin : {} désaccordée de {:+.0} c\n",
+            note_name(odd),
+            self.control
+        );
         if let Some(b) = &self.blind {
             s += if b.voting {
                 "\nAveugle : laquelle est la meilleure ? 1, 2, ou 0 si pareil\n"
@@ -372,11 +405,21 @@ impl App {
             .append(true)
             .open(&self.log)
             .and_then(|mut f| writeln!(f, "{entry}"));
+        let verdict = if b.order.contains(&Version::Control) {
+            if choice == Version::Now.label() {
+                " Le témoin a été reconnu."
+            } else {
+                " Le témoin n'a pas été reconnu."
+            }
+        } else {
+            ""
+        };
         self.message = format!(
-            "1 était « {} », 2 était « {} ». Choix : {}.{}",
+            "1 était « {} », 2 était « {} ». Choix : {}.{}{}",
             b.order[0].label(),
             b.order[1].label(),
             choice,
+            verdict,
             if saved.is_err() { " (non noté)" } else { "" }
         );
     }
@@ -418,6 +461,7 @@ fn run(a: Args) -> anyhow::Result<()> {
         takes: HashMap::new(),
         renders: HashMap::new(),
         log,
+        control: a.control,
     };
     if let Some(dir) = a.wav {
         return write_all(&mut app, &dir);
@@ -460,32 +504,38 @@ fn run(a: Args) -> anyhow::Result<()> {
                 app.arpeggio = !app.arpeggio;
                 Ok(())
             }
-            'a' | 'e' | 'm' if app.blind.is_none() => {
+            'a' | 'e' | 'm' | 't' if app.blind.is_none() => {
                 let v = match k {
                     'a' => Version::Current,
                     'e' => Version::Entropy,
+                    't' => Version::Control,
                     _ => Version::Now,
                 };
                 app.message = format!("Joue : {}", v.label());
                 app.draw();
                 app.play(v)
             }
-            'x' => {
+            'x' | 'c' => {
+                let pair = if k == 'x' {
+                    [Version::Current, Version::Entropy]
+                } else {
+                    [Version::Now, Version::Control]
+                };
                 let flip = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.subsec_nanos())
                     % 2
                     == 1;
-                let order = if flip {
-                    [Version::Entropy, Version::Current]
-                } else {
-                    [Version::Current, Version::Entropy]
-                };
+                let order = if flip { [pair[1], pair[0]] } else { pair };
                 app.blind = Some(Blind {
                     order,
                     voting: false,
                 });
-                app.message = "Aveugle : versions tirées au hasard.".into();
+                app.message = if k == 'x' {
+                    "Aveugle, entropie contre cibles actuelles : ordre tiré au hasard.".into()
+                } else {
+                    "Aveugle, témoin contre maintenant : ordre tiré au hasard.".into()
+                };
                 Ok(())
             }
             '1' | '2' if app.blind.is_some() => {
@@ -522,12 +572,13 @@ fn write_all(app: &mut App, dir: &Path) -> anyhow::Result<()> {
     for i in 0..app.chords.len() {
         app.selected = i;
         let name = app.chords[i].name();
-        let three = app.render()?.clone();
-        for (v, samples) in VERSIONS.iter().zip(three.iter()) {
+        let all = app.render()?.to_vec();
+        for (v, samples) in VERSIONS.iter().zip(all.iter()) {
             let tag = match v {
                 Version::Now => "maintenant",
                 Version::Current => "actuelles",
                 Version::Entropy => "entropie",
+                Version::Control => "temoin",
             };
             let mut w = hound::WavWriter::create(dir.join(format!("{name}_{tag}.wav")), spec)?;
             for s in samples {
