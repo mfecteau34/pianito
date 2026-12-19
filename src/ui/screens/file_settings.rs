@@ -587,7 +587,14 @@ impl Widget for &SettingsForm {
             .borders(Borders::ALL)
             .border_style(Theme::border())
             .title(format!(" Options: {} ", self.file_name))
-            .title_style(Theme::title());
+            .title_style(Theme::title())
+            .title_bottom(
+                ratatui::text::Line::from(ratatui::text::Span::styled(
+                    format!(" {} ", crate::ui::components::settings::VERSION_LINE),
+                    Theme::muted(),
+                ))
+                .right_aligned(),
+            );
         let inner = block.inner(popup);
         block.render(popup, buf);
         if inner.height < 12 || inner.width < 40 {
@@ -1220,6 +1227,7 @@ mod tests {
             .join("\n");
         for s in [
             "Options: Étude salon",
+            "pianito 0.5.0",
             "A4 reference",
             "440",
             "◀ register ▶",

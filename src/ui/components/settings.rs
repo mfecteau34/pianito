@@ -21,7 +21,7 @@ pub const SETTINGS_KEY: char = 'o';
 pub const KEY_HINT: &str = " [O] Options  [?] Help ";
 
 /// Under the options: which pianito this is.
-const VERSION_LINE: &str = concat!("pianito ", env!("CARGO_PKG_VERSION"));
+pub const VERSION_LINE: &str = concat!("pianito ", env!("CARGO_PKG_VERSION"));
 
 /// Overlay open/closed state. `o` opens it from anywhere; while open, only
 /// `o` or `Esc` closes it, and every key is consumed so nothing reaches the
