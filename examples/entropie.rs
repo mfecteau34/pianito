@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 
 use pianito::audio::verify::analyze_take;
 use pianito::tuning::entropy::{compute, measure_partials, NoteInput, Settings};
-use pianito::tuning::stretch::{StretchCurve, StretchMode};
 use pianito::tuning::tuning_file::{TuningFile, TuningFileStore};
 use pianito::tuning::Note;
 
@@ -56,32 +55,6 @@ fn name(midi: u8) -> String {
 /// `C#2` -> 37.
 fn midi_of(text: &str) -> Option<u8> {
     (21..=108).find(|&m| name(m) == text)
-}
-
-/// La cible actuelle de chaque note (cents par rapport au tempérament égal).
-fn current_curve(tf: &TuningFile) -> anyhow::Result<(Vec<f64>, String)> {
-    let s = &tf.settings;
-    if let Some(c) = s.target_curve.as_ref().filter(|c| c.enabled) {
-        let curve = StretchCurve::from_table(&c.content)?;
-        return Ok((
-            (21..=108).map(|m| curve.offset_cents(m) as f64).collect(),
-            format!("courbe « {} »", c.source),
-        ));
-    }
-    let profile = s.profile.as_ref().map(|p| p.load()).transpose()?;
-    let curve = match (s.stretch, &profile) {
-        (StretchMode::Off, _) => None,
-        (StretchMode::Register, Some(p)) => Some(StretchCurve::from_profile_register(p)?),
-        (StretchMode::Wide, Some(p)) => Some(StretchCurve::from_profile_wide(p)?),
-        (StretchMode::Profile, Some(p)) => Some(StretchCurve::from_profile(p)?),
-        _ => Some(StretchCurve::railsback_default()),
-    };
-    Ok((
-        (21..=108)
-            .map(|m| curve.as_ref().map_or(0.0, |c| c.offset_cents(m) as f64))
-            .collect(),
-        format!("étirement {:?}", s.stretch).to_lowercase(),
-    ))
 }
 
 /// La prise la plus récente de chaque note : (dossier, fichier corde 1, silence).
@@ -228,7 +201,10 @@ fn run(a: Args) -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("aucun fichier d'accordage"))?,
     };
     let a4 = tf.settings.a4 as f64;
-    let (current, source) = current_curve(&tf)?;
+    let (current, source) = tf.target_cents()?;
+    let source = source
+        .replace("stretch ", "étirement ")
+        .replace("curve ", "courbe ");
     let data = directories::ProjectDirs::from("", "", "pianito")
         .ok_or_else(|| anyhow::anyhow!("dossier de données introuvable"))?
         .data_dir()

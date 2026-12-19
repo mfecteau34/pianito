@@ -219,6 +219,35 @@ pub struct TuningFile {
 }
 
 impl TuningFile {
+    /// Each key's target (A0 first) in cents from equal temperament at the
+    /// file's A4, as the needle aims: the stored target curve when enabled,
+    /// else the stretch curve (from the profile when the mode needs one).
+    /// Also a short description of where the targets come from.
+    pub fn target_cents(&self) -> anyhow::Result<(Vec<f64>, String)> {
+        let s = &self.settings;
+        if let Some(c) = s.target_curve.as_ref().filter(|c| c.enabled) {
+            let curve = StretchCurve::from_table(&c.content)?;
+            return Ok((
+                (21..=108).map(|m| curve.offset_cents(m) as f64).collect(),
+                format!("curve \"{}\"", c.source),
+            ));
+        }
+        let profile = s.profile.as_ref().map(|p| p.load()).transpose()?;
+        let curve = match (s.stretch, &profile) {
+            (StretchMode::Off, _) => None,
+            (StretchMode::Register, Some(p)) => Some(StretchCurve::from_profile_register(p)?),
+            (StretchMode::Wide, Some(p)) => Some(StretchCurve::from_profile_wide(p)?),
+            (StretchMode::Profile, Some(p)) => Some(StretchCurve::from_profile(p)?),
+            _ => Some(StretchCurve::railsback_default()),
+        };
+        Ok((
+            (21..=108)
+                .map(|m| curve.as_ref().map_or(0.0, |c| c.offset_cents(m) as f64))
+                .collect(),
+            format!("stretch {:?}", s.stretch).to_lowercase(),
+        ))
+    }
+
     /// A new tuning file with `settings`.
     pub fn new(
         name: impl Into<String>,
