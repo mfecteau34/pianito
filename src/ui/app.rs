@@ -223,6 +223,9 @@ pub struct App {
     input_device: Option<String>,
     /// The audio input's level, for the settings overlay's meter.
     input_meter: LevelMeter,
+    /// Recent input peaks (dBFS) and the last re-strike heard, to grey the
+    /// needle again when a still-sounding note is struck anew.
+    restrike: Restrike,
     /// Sample rate of the active audio input. Defaults to a placeholder
     /// until `main` calls `set_sample_rate` once the real device is open;
     /// only used to size the partial analyzer's register window (issue #22).
@@ -323,6 +326,7 @@ impl App {
             resume: false,
             input_device: None,
             input_meter: LevelMeter::new(),
+            restrike: Restrike::default(),
             sample_rate: Self::DEFAULT_SAMPLE_RATE,
             partial_analyzer: PartialAnalyzer::new(Self::DEFAULT_SAMPLE_RATE),
             out_of_tolerance_confirmed: false,
@@ -1361,6 +1365,13 @@ impl App {
     /// to the settings overlay's level meter.
     pub fn observe_input_level(&mut self, peak: f32, rms: f32, now: Instant) {
         self.input_meter.observe(peak, rms, now);
+        let noise = self.input_meter.noise_db();
+        let peak_db = crate::audio::level::to_db(peak);
+        if self.restrike.observe(peak_db, noise, now) {
+            if let Some(tuning) = self.tuning.as_mut() {
+                tuning.note_strike(now);
+            }
+        }
         self.files
             .set_input_meter(self.input_meter.level_db(), self.input_meter.noise_db());
     }
@@ -3240,9 +3251,14 @@ impl App {
                             // (issue #32 deferred item) so it isn't blank.
                             tuning.set_mute_level(confidence);
                         }
+                        // Not while the attack sounds: the reading isn't
+                        // reliable yet (the needle is grey).
+                        let settling = tuning.is_settling();
                         let locked = match &mut self.flow {
-                            Some(flow) => flow.observe_lock(cents, self.tolerance, is_muting),
-                            None => false,
+                            Some(flow) if !settling => {
+                                flow.observe_lock(cents, self.tolerance, is_muting)
+                            }
+                            _ => false,
                         };
                         if locked && self.beep_enabled {
                             self.beep_pending = true;
@@ -4000,8 +4016,74 @@ fn trim_cents(c: f32) -> String {
     }
 }
 
+/// Hears a new strike on a note that still sounds: the input peak jumps
+/// [`Restrike::JUMP_DB`] over its lowest of the last moment, well over the
+/// room. (A strike after silence is the first reading instead.)
+#[derive(Debug, Default)]
+struct Restrike {
+    recent: std::collections::VecDeque<(Instant, f32)>,
+    last: Option<Instant>,
+}
+
+impl Restrike {
+    /// Rise that makes a strike, in dB.
+    const JUMP_DB: f32 = 6.0;
+    /// The strike must stand this far over the room's noise, in dB.
+    const OVER_ROOM_DB: f32 = 20.0;
+    /// The peaks compared with: this last stretch.
+    const WINDOW: Duration = Duration::from_millis(400);
+    /// One strike at most this often.
+    const GAP: Duration = Duration::from_millis(500);
+
+    /// Feed the latest input peak (dBFS) at `now`, with the room's noise
+    /// (dBFS) if known. `true`: a new strike.
+    fn observe(&mut self, peak_db: f32, noise_db: Option<f32>, now: Instant) -> bool {
+        while let Some(&(t, _)) = self.recent.front() {
+            if now.saturating_duration_since(t) > Self::WINDOW {
+                self.recent.pop_front();
+            } else {
+                break;
+            }
+        }
+        let lowest = self.recent.iter().map(|&(_, db)| db).reduce(f32::min);
+        self.recent.push_back((now, peak_db));
+        let loud = noise_db.is_none_or(|n| peak_db >= n + Self::OVER_ROOM_DB);
+        let spaced = self
+            .last
+            .is_none_or(|t| now.saturating_duration_since(t) >= Self::GAP);
+        let strike = loud && spaced && lowest.is_some_and(|low| peak_db - low >= Self::JUMP_DB);
+        if strike {
+            self.last = Some(now);
+        }
+        strike
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_jump_in_level_is_a_new_strike() {
+        let mut r = Restrike::default();
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let room = Some(-60.0);
+        // A note decaying: no strike.
+        assert!(!r.observe(-20.0, room, at(0)));
+        assert!(!r.observe(-21.0, room, at(50)));
+        assert!(!r.observe(-22.0, room, at(100)));
+        // Struck again: the peak jumps.
+        assert!(r.observe(-12.0, room, at(150)));
+        // Not twice for the same strike.
+        assert!(!r.observe(-4.0, room, at(200)));
+        // Later, a real new strike.
+        assert!(!r.observe(-14.0, room, at(900)));
+        assert!(r.observe(-6.0, room, at(950)));
+        // A jump that stays near the room is noise, not a strike.
+        let mut q = Restrike::default();
+        assert!(!q.observe(-58.0, room, at(0)));
+        assert!(!q.observe(-45.0, room, at(50)));
+    }
+
     use std::time::Duration;
 
     use super::*;

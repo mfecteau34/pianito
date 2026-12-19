@@ -279,6 +279,10 @@ pub struct TuningScreen {
     /// derived instead of assuming a fixed frame interval (`None` before
     /// the first tick since this note started).
     last_tick: Option<Instant>,
+    /// When the strike being read began: the first reading after silence,
+    /// or a re-strike heard while the note still sounds (see
+    /// [`Self::note_strike`]). The needle is grey for [`settle_time`] after.
+    strike_at: Option<Instant>,
     /// Level shown by the muting-step VU indicator (issue #32 deferred
     /// item), `0.0..=1.0`. Fed from pitch-detection confidence while
     /// muting - see [`Self::set_mute_level`].
@@ -325,6 +329,21 @@ fn attack_skip(midi: u8) -> Duration {
         _ => Duration::ZERO,
     }
 }
+/// How long the needle stays grey after a strike: the attack's mix of
+/// partials isn't the steady note's, so on strings whose partials don't
+/// line up the reading moves for a second or two (E2: −5 c for 2 s, then
+/// −3 c, 19 Dec. 2026). Measured on the kept takes (steady reading within
+/// 0.7 c of its end value): 1-2 s below C3, 0.5-1 s from C3 to B5 (a few
+/// notes longer), at once higher up, where the note also fades fast.
+pub fn settle_time(midi: u8) -> Duration {
+    match midi {
+        ..48 => Duration::from_millis(2000),
+        48..84 => Duration::from_millis(1000),
+        84..96 => Duration::from_millis(400),
+        _ => Duration::from_millis(200),
+    }
+}
+
 /// Their largest spread, in cents. Bass readings jitter by a few cents
 /// even on a steady string (few periods per analysis window): 2 c there
 /// kept the start unread for many seconds. The median of the readings is
@@ -408,6 +427,7 @@ impl TuningScreen {
             needle_trail: NeedleTrail::new(),
             lock_anim: LockAnimation::new(),
             last_tick: None,
+            strike_at: None,
             mute_level: 0.0,
             raise: None,
             fix_back: None,
@@ -702,6 +722,7 @@ impl TuningScreen {
 
         let is_muting = self.tuning_step.map(|s| s.is_muting()).unwrap_or(false);
         let in_tune = !is_muting
+            && !self.is_settling()
             && self.detected_freq.is_some()
             && self.cents_deviation.abs() <= self.tolerance;
         self.lock_anim.update(in_tune);
@@ -719,10 +740,33 @@ impl TuningScreen {
 
     /// Update with detected pitch.
     pub fn update(&mut self, freq: f32, cents: f32) {
+        if self.detected_freq.is_none() {
+            // The first reading after silence: a new strike.
+            self.strike_at = Some(self.last_tick.unwrap_or_else(Instant::now));
+        }
         self.detected_freq = Some(freq);
         self.cents_deviation = cents;
         self.last_cents = Some(cents);
         self.last_freq = Some(freq);
+    }
+
+    /// A new strike heard while the note still sounds (the input level
+    /// jumped): the needle is grey again for [`settle_time`].
+    pub fn note_strike(&mut self, now: Instant) {
+        self.strike_at = Some(now);
+    }
+
+    /// Whether the strike's attack is still sounding: the needle is drawn
+    /// grey, the reading not yet reliable.
+    pub fn is_settling(&self) -> bool {
+        let midi = self.chromatic_index as u8 + 21;
+        match (self.strike_at, self.last_tick) {
+            (Some(at), Some(now)) => {
+                self.detected_freq.is_some()
+                    && now.saturating_duration_since(at) < settle_time(midi)
+            }
+            _ => false,
+        }
     }
 
     /// Clear detected pitch (silence/no detection).
@@ -1058,6 +1102,7 @@ impl Widget for &TuningScreen {
                     .smoothed(self.needle_trail.smoothed())
                     .trail(self.needle_trail.trail())
                     .flashing(self.lock_anim.is_flashing())
+                    .settling(self.is_settling())
             } else {
                 Meter::listening().tolerance(self.tolerance)
             };
@@ -1279,7 +1324,8 @@ mod tests {
         let mut screen = monochord_screen();
         screen.update(27.5, 2.0); // within default 5-cent tolerance
 
-        let mut now = Instant::now();
+        // The lock waits for the strike's attack to pass (grey needle).
+        let mut now = Instant::now() + settle_time(21);
         for _ in 0..(LockAnimation::FLASH_FRAMES as u32 + 2) {
             now += Duration::from_millis(16);
             screen.advance_animation(now);
@@ -1289,6 +1335,56 @@ mod tests {
             any_glyph_ink_is_bold(&screen, 80, 24),
             "glyph must switch to the locked style once the lock holds"
         );
+    }
+
+    /// Whether the meter area shows "(settling)".
+    fn shows_settling(screen: &TuningScreen) -> bool {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        screen.render(area, &mut buf);
+        (0..24).any(|y| {
+            (0..80)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+                .contains("(settling)")
+        })
+    }
+
+    #[test]
+    fn the_needle_is_grey_while_the_strike_settles() {
+        let mut screen = monochord_screen(); // A0: 2 s
+        let t0 = Instant::now();
+        screen.advance_animation(t0);
+        screen.update(27.5, -4.0); // first reading after silence: a strike
+        screen.advance_animation(t0 + Duration::from_millis(500));
+        assert!(screen.is_settling());
+        assert!(shows_settling(&screen));
+        screen.advance_animation(t0 + settle_time(21) + Duration::from_millis(50));
+        assert!(!screen.is_settling());
+        assert!(!shows_settling(&screen));
+
+        // A re-strike while it still sounds: grey again.
+        let t1 = t0 + Duration::from_secs(5);
+        screen.note_strike(t1);
+        screen.advance_animation(t1 + Duration::from_millis(100));
+        assert!(screen.is_settling());
+
+        // Silence, then the next strike's first reading: grey again.
+        screen.advance_animation(t1 + Duration::from_secs(4));
+        assert!(!screen.is_settling());
+        screen.clear();
+        assert!(!screen.is_settling(), "nothing to grey while listening");
+        screen.update(27.5, 1.0);
+        screen.advance_animation(t1 + Duration::from_millis(4100));
+        assert!(screen.is_settling());
+    }
+
+    #[test]
+    fn settle_time_follows_the_register() {
+        assert_eq!(settle_time(40), Duration::from_millis(2000)); // E2
+        assert_eq!(settle_time(60), Duration::from_millis(1000)); // C4
+        assert_eq!(settle_time(86), Duration::from_millis(400)); // D6
+        assert_eq!(settle_time(108), Duration::from_millis(200)); // C8
     }
 
     #[test]

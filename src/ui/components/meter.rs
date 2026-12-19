@@ -23,6 +23,9 @@ pub struct Meter {
     tolerance: f32,
     /// Whether the in-tune zone is mid lock-flash this frame (issue #32).
     flashing: bool,
+    /// The strike's attack is still sounding: the reading isn't reliable
+    /// yet, so the needle is drawn grey (see `TuningScreen::is_settling`).
+    settling: bool,
 }
 
 impl Meter {
@@ -35,6 +38,7 @@ impl Meter {
             detecting: true,
             tolerance: 5.0,
             flashing: false,
+            settling: false,
         }
     }
 
@@ -47,6 +51,7 @@ impl Meter {
             detecting: false,
             tolerance: 5.0,
             flashing: false,
+            settling: false,
         }
     }
 
@@ -82,6 +87,14 @@ impl Meter {
     /// fill.
     pub fn flashing(mut self, flashing: bool) -> Self {
         self.flashing = flashing;
+        self
+    }
+
+    /// Draw the needle grey: the strike's attack is still sounding and the
+    /// reading isn't reliable yet. No colour, no lock flash, no direction
+    /// hint; the cents value says "settling".
+    pub fn settling(mut self, settling: bool) -> Self {
+        self.settling = settling;
         self
     }
 }
@@ -271,7 +284,8 @@ impl Widget for Meter {
 
         // Draw the indicator if detecting
         if self.detecting {
-            let style = Theme::style_for_cents_within(self.cents, self.tolerance);
+            let grey = |style| if self.settling { Theme::muted() } else { style };
+            let style = grey(Theme::style_for_cents_within(self.cents, self.tolerance));
 
             // Fading needle trail (issue #32): reserve the meter's top row
             // for it, but only when there's actually trail history to draw
@@ -292,7 +306,7 @@ impl Widget for Meter {
                         .clamp(area.x as f32, (area.x + area.width - 1) as f32)
                         as u16;
                     let mut trail_style =
-                        Theme::style_for_cents_within(trail_cents, self.tolerance);
+                        grey(Theme::style_for_cents_within(trail_cents, self.tolerance));
                     if weight < 1.0 {
                         trail_style = trail_style.add_modifier(Modifier::DIM);
                     }
@@ -328,11 +342,11 @@ impl Widget for Meter {
                 let needle_x = (center_x as i32 + needle_offset.round() as i32)
                     .clamp(area.x as i32, area.x as i32 + area.width as i32 - 1)
                     as u16;
-                let needle_style = Theme::accent().add_modifier(Modifier::BOLD);
+                let needle_style = grey(Theme::accent()).add_modifier(Modifier::BOLD);
                 // Lock-flash (issue #32): a brief inverted pop the frame the
                 // reading first settles into the zone, distinguishing "just
                 // locked" from "sitting in tune" without a lasting change.
-                let zone_style = if self.flashing {
+                let zone_style = if self.flashing && !self.settling {
                     style.add_modifier(Modifier::REVERSED | Modifier::BOLD)
                 } else {
                     style
@@ -375,13 +389,17 @@ impl Widget for Meter {
             }
 
             // Draw cents value below meter
-            let cents_text = format!("{:+.1} cents", self.cents);
+            let cents_text = if self.settling {
+                format!("{:+.1} cents (settling)", self.cents)
+            } else {
+                format!("{:+.1} cents", self.cents)
+            };
             let cents_x = center_x.saturating_sub(cents_text.len() as u16 / 2);
             let cents_y = meter_y_start + meter_height;
             buf.set_string(cents_x, cents_y, &cents_text, style);
 
             // Draw direction hint if significantly off
-            if self.cents.abs() > self.tolerance {
+            if self.cents.abs() > self.tolerance && !self.settling {
                 let hint = if self.cents < 0.0 {
                     format!("{} Tighten", BoxChars::RIGHT_ARROW)
                 } else {
