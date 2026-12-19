@@ -396,6 +396,7 @@ impl App {
             "date": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             "accord": self.chords[self.selected].name(),
             "arpege": self.arpeggio,
+            "temoin_c": if b.order.contains(&Version::Control) { Some(self.control) } else { None },
             "version_1": b.order[0].label(),
             "version_2": b.order[1].label(),
             "choix": choice,
