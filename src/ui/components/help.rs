@@ -95,6 +95,7 @@ const TUNING: &[(&str, &str)] = &[
     ("S", "Skip note"),
     ("F", "Fix a mistuned note"),
     ("V", "Verify a note"),
+    ("C", "Record a chord"),
     ("Esc", "Menu (session saved)"),
     ("Q", "Quit (session saved)"),
 ];

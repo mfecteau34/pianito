@@ -199,6 +199,7 @@ impl Shortcuts {
     /// F key hint.
     pub const FIX: &'static str = "[F]";
     pub const VERIFY: &'static str = "[V]";
+    pub const CHORD: &'static str = "[C]";
     /// Esc key hint.
     pub const ESC: &'static str = "[Esc]";
     /// Q key hint.

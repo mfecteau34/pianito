@@ -1122,19 +1122,35 @@ impl Widget for &TuningScreen {
                 ),
                 None => {
                     let full = format!(
-                        "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix  {} Verify  {} Menu  {} Quit",
+                        "{} Confirm  {} Back  {} Progress  {} Skip  {} Fix  {} Verify  {} Chord  {} Menu  {} Quit",
                         Shortcuts::SPACE,
                         Shortcuts::BACK,
                         Shortcuts::PIANO,
                         Shortcuts::SKIP,
                         Shortcuts::FIX,
                         Shortcuts::VERIFY,
+                        Shortcuts::CHORD,
                         Shortcuts::ESC,
                         Shortcuts::QUIT
                     );
-                    // Narrow: Progress goes (it stays in the ? help).
-                    if full.chars().count() <= help_area.width as usize {
+                    // Narrow: Progress goes, then Chord (both stay in
+                    // the ? help).
+                    let fits = |t: &String| t.chars().count() <= help_area.width as usize;
+                    let no_progress = format!(
+                        "{} Confirm  {} Back  {} Skip  {} Fix  {} Verify  {} Chord  {} Menu  {} Quit",
+                        Shortcuts::SPACE,
+                        Shortcuts::BACK,
+                        Shortcuts::SKIP,
+                        Shortcuts::FIX,
+                        Shortcuts::VERIFY,
+                        Shortcuts::CHORD,
+                        Shortcuts::ESC,
+                        Shortcuts::QUIT
+                    );
+                    if fits(&full) {
                         full
+                    } else if fits(&no_progress) {
+                        no_progress
                     } else {
                         format!(
                             "{} Confirm  {} Back  {} Skip  {} Fix  {} Verify  {} Menu  {} Quit",
@@ -1163,7 +1179,7 @@ mod tests {
 
     #[test]
     fn test_help_line_offers_the_menu_and_fits_80_columns() {
-        for (width, progress) in [(100u16, true), (80, false)] {
+        for (width, progress, chord) in [(110u16, true, true), (100, false, true), (80, false, false)] {
             let screen = TuningScreen::new("A4", 0, 88, 440.0, 1, 69);
             let area = Rect::new(0, 0, width, 30);
             let mut buf = Buffer::empty(area);
@@ -1174,6 +1190,7 @@ mod tests {
             assert!(text.contains("[Esc] Menu  [Q] Quit"), "{text}");
             assert!(text.contains("[F] Fix  [V] Verify"), "{text}");
             assert_eq!(text.contains("[P] Progress"), progress, "{text}");
+            assert_eq!(text.contains("[C] Chord"), chord, "{text}");
         }
     }
 

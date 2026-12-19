@@ -3,6 +3,7 @@
 pub mod chord;
 pub mod chord_advice;
 pub mod chord_analysis;
+pub mod chord_session;
 pub mod entropy;
 pub mod listen;
 pub mod flow;

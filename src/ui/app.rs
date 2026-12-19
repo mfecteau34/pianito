@@ -25,6 +25,7 @@ use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     a4_advice::{TargetChoice, TargetOption},
     files::{FileEntry, FilesAction},
+    chord::{ChordForm, ChordFormAction},
     fix_note::{FixNoteAction, FixNoteForm},
     mode_select::SelectedMode,
     raise_plan::{RaiseChoice, RaisePlanScreen},
@@ -164,6 +165,17 @@ pub struct App {
     verifications: crate::tuning::verification::Verifications,
     /// The tuning file `verifications` was read for (its ID).
     verifications_of: Option<String>,
+    /// "Record a chord" (C): its form, open.
+    chord_form: Option<ChordForm>,
+    /// The chord being recorded, if any.
+    chord_recording: Option<crate::tuning::chord_session::ChordRecording>,
+    /// The chord on screen is kept in `chords`.
+    chord_kept: bool,
+    /// The chords recorded on the open tuning file (see
+    /// [`Self::chords_path`]).
+    chords: crate::tuning::chord_advice::ChordStore,
+    /// The tuning file `chords` was read for (its ID).
+    chords_of: Option<String>,
     /// Where kept recordings go (tests set one; else the data folder's
     /// `recordings`).
     recordings_root: Option<std::path::PathBuf>,
@@ -307,6 +319,11 @@ impl App {
             report_kept: false,
             verifications: Default::default(),
             verifications_of: None,
+            chord_form: None,
+            chord_recording: None,
+            chord_kept: false,
+            chords: Default::default(),
+            chords_of: None,
             recordings_root: None,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
@@ -1406,7 +1423,11 @@ impl App {
         if let Some(v) = &mut self.verification {
             v.tick(&self.recorder, now);
         }
+        if let Some(c) = &mut self.chord_recording {
+            c.tick(&self.recorder, now);
+        }
         self.keep_verification();
+        self.keep_chord();
         self.refresh_verify_panel();
     }
 
@@ -1517,6 +1538,21 @@ impl App {
         } else {
             None
         };
+        let chord_advice = self.chord_recording.as_ref().and_then(|c| {
+            c.result().map(|k| k.chord.clone())
+        });
+        let chord_advice = chord_advice.and_then(|name| {
+            let tolerance = self.tolerance as f64;
+            self.chords().advice_for_chord(&name, tolerance)
+        });
+        if let (Some(tuning), Some(c)) = (&mut self.tuning, &self.chord_recording) {
+            tuning.set_panel(Some(crate::ui::screens::chord::panel(
+                c,
+                &self.recorder,
+                chord_advice.as_ref(),
+            )));
+            return;
+        }
         if let Some(tuning) = &mut self.tuning {
             let panel = match &self.verification {
                 Some(v) => {
@@ -1739,6 +1775,10 @@ impl App {
             self.handle_fix_form_key(key);
             return;
         }
+        if self.state == AppState::Tuning && self.chord_form.is_some() {
+            self.handle_chord_form_key(key);
+            return;
+        }
         // An open settings overlay keeps every key (only `o`/`Esc` close
         // it), so `?` can't stack the help on top of it.
         if self.settings.is_open() {
@@ -1847,6 +1887,10 @@ impl App {
     }
 
     fn handle_tuning_key(&mut self, key: KeyCode) {
+        if self.chord_recording.is_some() {
+            self.handle_chord_key(key);
+            return;
+        }
         if self.verification.is_some() {
             self.handle_verify_key(key);
             return;
@@ -1863,6 +1907,10 @@ impl App {
             }
             KeyCode::Char('v') | KeyCode::Char('V') if !fixing => {
                 self.open_verify_form();
+                return;
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') if !fixing => {
+                self.open_chord_form();
                 return;
             }
             // In a fix: verify the note being fixed, now.
@@ -2154,6 +2202,178 @@ impl App {
                         self.start_verification(0.0);
                     }
                 }
+            }
+        }
+    }
+
+    /// C during a session: open "Record a chord", the major triad on the
+    /// note on screen to start with.
+    fn open_chord_form(&mut self) {
+        if self.flow.as_ref().is_none_or(|f| f.is_finished()) {
+            return;
+        }
+        let midi = self.tuning.as_ref().map_or(48, TuningScreen::midi);
+        self.chord_form = Some(ChordForm::new(midi));
+    }
+
+    fn handle_chord_form_key(&mut self, key: KeyCode) {
+        let Some(form) = &mut self.chord_form else {
+            return;
+        };
+        match form.handle_key(key) {
+            ChordFormAction::None => {}
+            ChordFormAction::Cancel => self.chord_form = None,
+            ChordFormAction::Record(chord) => {
+                self.chord_form = None;
+                self.start_chord(chord);
+            }
+        }
+    }
+
+    /// Start recording `chord`, its notes' targets the session's.
+    fn start_chord(&mut self, chord: crate::tuning::chord::Chord) {
+        let targets = chord
+            .midis
+            .iter()
+            .map(|&m| (m, self.target_for_midi(m) as f64))
+            .collect();
+        let keep_in = if self.keep_recordings {
+            self.recordings_root().map(|root| {
+                crate::tuning::verification::recordings_folder(
+                    &root,
+                    &chord.name(),
+                    chrono::Local::now(),
+                )
+            })
+        } else {
+            None
+        };
+        let file = self
+            .current_file
+            .as_ref()
+            .map(|f| (f.name.clone(), f.settings.a4));
+        self.recorder.stop();
+        self.chord_kept = false;
+        self.chord_recording = Some(crate::tuning::chord_session::ChordRecording::new(
+            chord,
+            targets,
+            self.sample_rate,
+            keep_in,
+            file,
+        ));
+        self.refresh_verify_panel();
+    }
+
+    /// Keys while a chord is recorded.
+    fn handle_chord_key(&mut self, key: KeyCode) {
+        use crate::tuning::chord_advice::ChordAdvice;
+        use crate::tuning::chord_session::ChordPhase;
+        let Some(c) = &mut self.chord_recording else {
+            return;
+        };
+        let lower = match key {
+            KeyCode::Char(ch) => Some(ch.to_ascii_lowercase()),
+            _ => None,
+        };
+        let now = Instant::now();
+        let (ready, recording, problem, done, failed) = match c.phase() {
+            ChordPhase::Ready => (true, false, false, false, false),
+            ChordPhase::Recording => (false, true, false, false, false),
+            ChordPhase::Problem(_) => (false, false, true, false, false),
+            ChordPhase::Analyzing => (false, false, false, false, false),
+            ChordPhase::Done(_) => (false, false, false, true, false),
+            ChordPhase::Failed(_) => (false, false, false, false, true),
+        };
+        let name = c.result().map(|k| k.chord.clone());
+        match (key, lower) {
+            (KeyCode::Esc, _) => {
+                self.recorder.stop();
+                self.chord_recording = None;
+            }
+            (KeyCode::Enter, _) if done => {
+                self.chord_recording = None;
+            }
+            (KeyCode::Enter, _) | (_, Some(' ')) if ready || problem => c.start(&self.recorder, now),
+            (_, Some('b')) if ready || problem || done || failed => c.back(&self.recorder),
+            (_, Some('r')) if recording => c.redo(&self.recorder),
+            (_, Some('g')) if problem => c.keep_anyway(),
+            (_, Some('c')) if done || failed => c.restart(&self.recorder),
+            (_, Some('f')) | (_, Some('d')) if done => {
+                let tolerance = self.tolerance as f64;
+                let advice =
+                    name.and_then(|n| self.chords().advice_for_chord(&n, tolerance));
+                match (lower, advice) {
+                    (Some('f'), Some(ChordAdvice::Aim { midi, .. })) => {
+                        self.chord_recording = None;
+                        self.start_fix(midi, false);
+                    }
+                    (Some('d'), Some(ChordAdvice::Undecided { deciding, .. }))
+                        if !deciding.is_empty() =>
+                    {
+                        let chord = crate::tuning::chord::Chord {
+                            midis: deciding[0].to_vec(),
+                        };
+                        self.start_chord(chord);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if self.chord_recording.is_none() {
+            if let Some(tuning) = &mut self.tuning {
+                tuning.set_panel(None);
+            }
+        }
+        self.refresh_verify_panel();
+    }
+
+    /// Where the open tuning file's chords are kept.
+    fn chords_path(&self) -> Option<std::path::PathBuf> {
+        let (store, file) = (self.store.as_ref()?, self.current_file.as_ref()?);
+        Some(store.dir().join("chords").join(file.file_name()))
+    }
+
+    /// The open tuning file's chords, read again when another file is
+    /// open.
+    fn chords(&mut self) -> &crate::tuning::chord_advice::ChordStore {
+        let id = self.current_file.as_ref().map(|f| f.id.clone());
+        if id != self.chords_of {
+            self.chords = match self.chords_path() {
+                Some(path) => crate::tuning::chord_advice::ChordStore::load(&path),
+                None => Default::default(),
+            };
+            self.chords_of = id;
+        }
+        &self.chords
+    }
+
+    /// A chord's analysis, once there: kept with the tuning file's chords.
+    fn keep_chord(&mut self) {
+        let Some(kept) = self
+            .chord_recording
+            .as_ref()
+            .and_then(|c| c.result())
+            .cloned()
+        else {
+            self.chord_kept = false;
+            return;
+        };
+        if self.chord_kept {
+            return;
+        }
+        self.chord_kept = true;
+        self.chords();
+        self.chords.keep(kept);
+        if let Some(path) = self.chords_path() {
+            if let Err(e) = self.chords.save(&path) {
+                self.status.upsert(
+                    StatusId::SaveError,
+                    format!("Chord not kept: {}", e),
+                    Severity::Warning,
+                    None,
+                    Instant::now(),
+                );
             }
         }
     }
@@ -3209,6 +3429,9 @@ impl App {
             AppState::Tuning => {
                 // Verifying: the takes are being recorded, no needle and
                 // no lock beep (the microphone would record it).
+                if self.chord_recording.is_some() {
+                    return;
+                }
                 if let Some(v) = &self.verification {
                     if confidence > 0.6 && freq > 0.0 {
                         let cents = 1200.0 * (freq as f64 / v.target_hz).log2();
@@ -3518,9 +3741,10 @@ impl App {
 
     /// Drop any verification or "tuned" screen (another note, the menu).
     fn leave_verification(&mut self) {
-        if self.verification.take().is_some() {
+        if self.verification.take().is_some() | self.chord_recording.take().is_some() {
             self.recorder.stop();
         }
+        self.chord_form = None;
         self.tuned = false;
     }
 
@@ -3791,6 +4015,9 @@ impl App {
         }
 
         if let (AppState::Tuning, Some(form)) = (self.state, &self.fix_form) {
+            frame.render_widget(form, area);
+        }
+        if let (AppState::Tuning, Some(form)) = (self.state, &self.chord_form) {
             frame.render_widget(form, area);
         }
 
@@ -4843,6 +5070,33 @@ mod tests {
         app.skip_note();
         let t = screen_text(&app, 120, 40);
         assert!(!t.contains("Compromise ("), "{t}");
+    }
+
+    #[test]
+    fn test_record_a_chord_is_a_detour() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.mode_select.select(SelectedMode::ConcertPitch);
+        app.start_session();
+        while app.tuning.as_ref().unwrap().note_name() != "E2" {
+            app.skip_note();
+        }
+        // C: the form, on the major triad of the note on screen.
+        app.handle_key(KeyCode::Char('c'));
+        assert_eq!(app.chord_form.as_ref().unwrap().text(), "E2-G#2-B2");
+        // Its keys are text: q doesn't quit.
+        app.handle_key(KeyCode::Char('q'));
+        assert!(app.chord_form.is_some());
+        app.handle_key(KeyCode::Backspace);
+        app.handle_key(KeyCode::Enter);
+        let c = app.chord_recording.as_ref().expect("Enter starts the recording");
+        assert_eq!(c.chord.name(), "E2-G#2-B2");
+        assert!(app.tuning.as_ref().unwrap().has_panel());
+        // No needle while recording; Esc comes back to the note.
+        app.handle_key(KeyCode::Esc);
+        assert!(app.chord_recording.is_none());
+        assert!(!app.tuning.as_ref().unwrap().has_panel());
+        assert_eq!(app.tuning.as_ref().unwrap().note_name(), "E2");
     }
 
     #[test]

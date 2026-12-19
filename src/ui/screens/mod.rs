@@ -2,6 +2,7 @@
 
 pub mod a4_advice;
 pub mod calibration;
+pub mod chord;
 pub mod complete;
 pub mod file_settings;
 pub mod files;
