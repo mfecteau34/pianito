@@ -2,7 +2,8 @@
 //! note d'une plage, l'une après l'autre : chaque corde seule (sourdine sur
 //! les autres), puis l'unisson, comme dans pianito. Chaque rapport est gardé
 //! dans la mémoire des vérifications du fichier d'accordage (ce que pianito
-//! montre sous l'aiguille : compromis d'unisson, visée d'accord), et la
+//! montre sous l'aiguille : compromis d'unisson, visée d'accord) et dans son
+//! historique (tuning-files/history/, jamais réécrit), et la
 //! tournée peut être reprise là où elle s'est arrêtée. À la fin, la liste
 //! des notes à retoucher.
 //!
@@ -34,6 +35,7 @@ use crossterm::terminal;
 use pianito::audio::{AudioSource, MicCapture};
 use pianito::tuning::chord::{note_name, recordings_root};
 use pianito::tuning::chord_advice::ChordStore;
+use pianito::tuning::history::{self, Observation, Origin};
 use pianito::tuning::tour::Tour;
 use pianito::tuning::tuning_file::{TuningFile, TuningFileStore};
 use pianito::tuning::verification::{
@@ -290,6 +292,7 @@ fn run(a: Args) -> anyhow::Result<()> {
     };
     let verif_path = store.dir().join("verifications").join(tf.file_name());
     let tour_path = store.dir().join("tours").join(tf.file_name());
+    let history_path = history::path(store.dir(), &tf.file_name());
     let chords = ChordStore::load(&store.dir().join("chords").join(tf.file_name()));
     let mut verifications = Verifications::load(&verif_path);
     let data = directories::ProjectDirs::from("", "", "pianito")
@@ -370,18 +373,17 @@ fn run(a: Args) -> anyhow::Result<()> {
         v.set_chord(chords.aim(midi, tolerance).map(|c| (c.chords, c.shift)));
         match verify(&mut v, &recorder, strings)? {
             None => break,
-            Some((report, After::Next)) => {
+            Some((report, after)) => {
+                let mut obs = Observation::of(&report, Origin::Check);
+                obs.tour = Some(tour.started);
+                history::append(&history_path, &obs)?;
                 verifications.keep(report.clone());
                 verifications.save(&verif_path)?;
                 tour.keep(&report);
                 tour.save(&tour_path)?;
-            }
-            Some((report, After::Quit)) => {
-                verifications.keep(report.clone());
-                verifications.save(&verif_path)?;
-                tour.keep(&report);
-                tour.save(&tour_path)?;
-                break;
+                if matches!(after, After::Quit) {
+                    break;
+                }
             }
         }
     }

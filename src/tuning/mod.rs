@@ -7,6 +7,7 @@ pub mod chord_session;
 pub mod entropy;
 pub mod listen;
 pub mod flow;
+pub mod history;
 pub mod inharmonicity;
 pub mod notes;
 pub mod order;

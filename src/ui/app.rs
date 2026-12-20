@@ -1476,6 +1476,34 @@ impl App {
             return;
         }
         self.report_kept = true;
+        // For good, in the tuning file's history: how each string moves
+        // from one check to the next.
+        if let (Some(store), Some(file)) = (&self.store, &self.current_file) {
+            use crate::tuning::history::{self, Observation, Origin};
+            let path = history::path(store.dir(), &file.file_name());
+            let mut obs = Observation::of(
+                &report,
+                if self.state == AppState::Checkup {
+                    Origin::Check
+                } else {
+                    Origin::Verify
+                },
+            );
+            obs.tour = self
+                .tour
+                .as_ref()
+                .filter(|_| self.state == AppState::Checkup)
+                .map(|t| t.started);
+            if let Err(e) = history::append(&path, &obs) {
+                self.status.upsert(
+                    StatusId::SaveError,
+                    format!("Verification not kept in the history: {}", e),
+                    Severity::Warning,
+                    None,
+                    Instant::now(),
+                );
+            }
+        }
         self.verifications();
         self.verifications.keep(report);
         if let Some(path) = self.verifications_path() {
