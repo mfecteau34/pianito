@@ -74,6 +74,8 @@ pub enum Exit {
     SessionNote,
     /// Another note: [F] fixes it, [Enter] goes back to the session.
     OtherNote,
+    /// Check Piano: [Enter] goes on to the next key.
+    Tour,
 }
 
 /// The panel for `v` as it stands (`recorder`: for the time left; `heard`:
@@ -170,6 +172,9 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>, exit: 
                 ),
                 Exit::OtherNote => format!(
                     "[F] Fix this note  [Enter] Back to the session  [B] Redo the {redo}  [V] Verify again"
+                ),
+                Exit::Tour => format!(
+                    "[Enter] Next note  [B] Redo the {redo}  [V] Verify again  [Esc] Stop (resumes later)"
                 ),
             }
         }

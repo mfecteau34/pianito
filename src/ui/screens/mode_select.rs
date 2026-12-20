@@ -21,6 +21,9 @@ pub enum SelectedMode {
     /// Tune the notes farthest from their targets first, in the order the
     /// profile gives (the session's mode is `TuningMode::Profile`).
     WorstFirst,
+    /// "Verify note" on every key, one after the other: where each string
+    /// and unison stands; tunes nothing (see [`crate::tuning::tour`]).
+    Check,
 }
 
 impl SelectedMode {
@@ -28,8 +31,9 @@ impl SelectedMode {
     /// Workflow order: measure the piano, tune its worst notes, a full
     /// pass at a fixed A4, then the maintenance pass at the piano's own
     /// pitch.
-    pub const ALL: [SelectedMode; 4] = [
+    pub const ALL: [SelectedMode; 5] = [
         SelectedMode::Profile,
+        SelectedMode::Check,
         SelectedMode::WorstFirst,
         SelectedMode::ConcertPitch,
         SelectedMode::QuickTune,
@@ -45,6 +49,7 @@ impl SelectedMode {
             Self::ConcertPitch => format!("Fixed Pitch (A4 = {})", format_hz(a4)),
             Self::Profile => "Profile Piano".to_string(),
             Self::WorstFirst => "Worst Notes First".to_string(),
+            Self::Check => "Check Piano".to_string(),
         }
     }
 
@@ -62,26 +67,23 @@ impl SelectedMode {
             Self::Profile => "Play all 88 keys (A0→C8) to measure each string and save the piano's profile. Nothing is tuned: pick Worst Notes First afterwards.".to_string(),
             Self::WorstFirst if has_profile => "Tune the notes farthest from their targets first, in the order the saved profile gives, while preserving the temperament octave.".to_string(),
             Self::WorstFirst => NEEDS_PROFILE.to_string(),
+            Self::Check => "Verify every key, as Verify note does: each string alone, then the unison, against its target. Says which notes to touch up and keeps each note's unison compromise. Nothing is tuned; stop any time, it resumes where it stopped.".to_string(),
         }
     }
 
     /// One-line description, for a menu too short for [`Self::description`].
     pub fn short_description(&self, a4: f32, has_profile: bool) -> String {
         match self {
-            Self::QuickTune => {
-                "Calibrate to the piano's pitch center, then tune to it.".to_string()
-            }
-            Self::ConcertPitch => format!(
-                "Tune all strings to A4 = {}. For pianos already close to it.",
-                format_hz(a4)
-            ),
-            Self::Profile => {
-                "Measure all 88 keys and save the piano's profile. Tunes nothing.".to_string()
-            }
+            // On the title's line when the menu is short: each fits there
+            // at 80 columns.
+            Self::QuickTune => "Calibrate to the piano's pitch, then tune to it.".to_string(),
+            Self::ConcertPitch => format!("Tune all strings to A4 = {}.", format_hz(a4)),
+            Self::Profile => "Measure all 88 keys for the targets. Tunes nothing.".to_string(),
             Self::WorstFirst if has_profile => {
-                "Tune the farthest-off notes first, from the saved profile.".to_string()
+                "The farthest-off notes first, from the profile.".to_string()
             }
-            Self::WorstFirst => NEEDS_PROFILE.to_string(),
+            Self::WorstFirst => "Needs a profile: run Profile Piano first.".to_string(),
+            Self::Check => "Verify every key, string by string. Tunes nothing.".to_string(),
         }
     }
 }
@@ -110,7 +112,8 @@ impl From<SelectedMode> for TuningMode {
     fn from(mode: SelectedMode) -> Self {
         match mode {
             SelectedMode::QuickTune => TuningMode::Quick,
-            SelectedMode::ConcertPitch => TuningMode::Concert,
+            // Check Piano tunes nothing; its targets are the fixed A4's.
+            SelectedMode::ConcertPitch | SelectedMode::Check => TuningMode::Concert,
             // Profile only measures; the session Worst Notes First starts
             // is a Profile-mode session (ordered by the profile).
             SelectedMode::Profile | SelectedMode::WorstFirst => TuningMode::Profile,
@@ -414,10 +417,13 @@ impl Widget for &ModeSelectScreen {
             (4, 0, 0),
             // Title and short description on one line.
             (3, 0, 0),
+            // Every entry offered (resumes, review, six modes): one row
+            // each, no box.
+            (1, 0, 0),
         ]
         .into_iter()
         .find(|&(h, g, s)| n * h + (n - 1) * g + s <= available)
-        .unwrap_or((3, 0, 0));
+        .unwrap_or((1, 0, 0));
         // Still too many entries: the "Select Tuning Mode" line goes.
         let title_height = u16::from(n * option_height <= available);
         let chunks = Layout::vertical([
@@ -451,6 +457,26 @@ impl Widget for &ModeSelectScreen {
                 width: options_area.width.saturating_sub(4),
                 height: option_height,
             };
+            if option_height == 1 {
+                let (style, prefix) = if *is_selected {
+                    (Theme::selected(), "▶ ")
+                } else {
+                    (Style::default(), "  ")
+                };
+                let head = format!("{prefix}{title}");
+                buf.set_string(
+                    option_area.x,
+                    option_area.y,
+                    &head,
+                    style.add_modifier(Modifier::BOLD),
+                );
+                let used = head.chars().count() + 3;
+                let width = (option_area.width as usize).saturating_sub(used);
+                if let Some(line) = wrap_words(short, width, 1).first() {
+                    buf.set_string(option_area.x + used as u16, option_area.y, line, Theme::muted());
+                }
+                continue;
+            }
             let bottom = match (i < resumes && *is_selected, confirming) {
                 (true, true) => Some("[Y] Remove  [N] Keep"),
                 (true, false) => Some("[D] Remove from the menu"),
@@ -621,11 +647,13 @@ mod tests {
             .join(" ");
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(!text.contains('…'), "{}", text);
+        // Five modes: the one-line descriptions, whole.
         for ending in [
-            "regular maintenance.",
-            "close to pitch.",
-            "Worst Notes First afterwards.",
-            "start with --profile).",
+            "then tune to it.",
+            "A4 = 440 Hz.",
+            "Tunes nothing.",
+            "Profile Piano first",
+            "string by string.",
         ] {
             assert!(text.contains(ending), "missing {:?} in {}", ending, text);
         }
@@ -698,7 +726,7 @@ mod tests {
         screen.next();
         assert!(screen.is_review_profile_selected());
         screen.next();
-        assert_eq!(screen.selected(), SelectedMode::WorstFirst);
+        assert_eq!(screen.selected(), SelectedMode::Check);
 
         screen.set_resume(Some("Concert Pitch, note C5, 30/88 done".into()));
         screen.set_resume_profiling(Some("Moitié: 10/88 measured, continues at G1.".into()));
@@ -735,7 +763,7 @@ mod tests {
         assert!(!screen.is_resume_selected());
         assert_eq!(screen.selected(), SelectedMode::Profile, "first mode");
         screen.next();
-        assert_eq!(screen.selected(), SelectedMode::WorstFirst);
+        assert_eq!(screen.selected(), SelectedMode::Check);
         screen.prev();
         screen.prev();
         assert!(screen.is_resume_selected());
@@ -780,7 +808,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Tunes nothing."), "{text}");
-        assert!(text.contains("from the saved profile."), "{text}");
+        assert!(text.contains("from the profile."), "{text}");
+        assert!(text.contains("Check Piano"), "{text}");
         assert!(text.contains("[Esc] Tuning files"), "{text}");
         assert!(!text.contains('…'), "{text}");
     }

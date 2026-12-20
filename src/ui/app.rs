@@ -77,6 +77,8 @@ pub enum AppState {
     Tuning,
     /// Session complete.
     Complete,
+    /// Check Piano: Verify note on every key, one after the other.
+    Checkup,
 }
 
 /// Main application.
@@ -176,6 +178,10 @@ pub struct App {
     chords: crate::tuning::chord_advice::ChordStore,
     /// The tuning file `chords` was read for (its ID).
     chords_of: Option<String>,
+    /// Check Piano, under way (see [`Self::tour_path`]).
+    tour: Option<crate::tuning::tour::Tour>,
+    /// Check Piano's panel as it stands.
+    tour_panel: Option<super::screens::tuning::VerifyPanel>,
     /// Where kept recordings go (tests set one; else the data folder's
     /// `recordings`).
     recordings_root: Option<std::path::PathBuf>,
@@ -324,6 +330,8 @@ impl App {
             chord_kept: false,
             chords: Default::default(),
             chords_of: None,
+            tour: None,
+            tour_panel: None,
             recordings_root: None,
             out_of_range_since: None,
             default_mode: SelectedMode::default(),
@@ -1428,7 +1436,11 @@ impl App {
         }
         self.keep_verification();
         self.keep_chord();
-        self.refresh_verify_panel();
+        if self.state == AppState::Checkup {
+            self.refresh_checkup_panel();
+        } else {
+            self.refresh_verify_panel();
+        }
     }
 
     /// Where the open tuning file's verifications are kept:
@@ -1735,6 +1747,7 @@ impl App {
             // Around the piano's general pitch (pitch check), not the bare
             // target: a piano far off pitch must still be found.
             AppState::Profiling => self.profiling.as_ref().and_then(|p| p.detection_center()),
+            AppState::Checkup => self.verification.as_ref().map(|v| v.target_hz as f32),
             _ => None,
         }
     }
@@ -1826,6 +1839,7 @@ impl App {
             AppState::RaisePlan => self.handle_raise_plan_key(key),
             AppState::Tuning => self.handle_tuning_key(key),
             AppState::Complete => self.handle_complete_key(key),
+            AppState::Checkup => self.handle_checkup_key(key),
         }
     }
 
@@ -2222,6 +2236,173 @@ impl App {
         }
     }
 
+    /// Where the open tuning file's Check Piano tour is kept (shared with
+    /// `enregistre-piano`).
+    fn tour_path(&self) -> Option<std::path::PathBuf> {
+        let (store, file) = (self.store.as_ref()?, self.current_file.as_ref()?);
+        Some(store.dir().join("tours").join(file.file_name()))
+    }
+
+    /// Check Piano: resume the tour under way on every key, or start one.
+    fn start_checkup(&mut self) {
+        use crate::tuning::tour::Tour;
+        self.temperament = Temperament::with_a4(self.configured_a4);
+        let tour = self
+            .tour_path()
+            .and_then(|p| Tour::load(&p))
+            .filter(|t| !t.is_finished() && t.notes.len() == 88)
+            .unwrap_or_else(|| Tour::new(21, 108));
+        self.tour = Some(tour);
+        self.state = AppState::Checkup;
+        self.next_tour_note();
+    }
+
+    /// Verify the tour's next key (none left: the summary).
+    fn next_tour_note(&mut self) {
+        self.recorder.stop();
+        self.verification = None;
+        self.report_kept = false;
+        self.verify_heard = None;
+        let Some(midi) = self.tour.as_ref().and_then(|t| t.next()) else {
+            self.refresh_checkup_panel();
+            return;
+        };
+        let note = crate::tuning::chord::note_name(midi);
+        let keep_in = if self.keep_recordings {
+            self.recordings_root().map(|root| {
+                crate::tuning::verification::recordings_folder(&root, &note, chrono::Local::now())
+            })
+        } else {
+            None
+        };
+        let tolerance = self.tolerance as f64;
+        let chord = self.chords().aim(midi, tolerance).map(|a| (a.chords, a.shift));
+        let mut v = Verification::new(
+            &note,
+            midi,
+            self.target_for_midi(midi) as f64,
+            self.stringing.strings(midi),
+            tolerance,
+            self.sample_rate,
+            keep_in,
+        );
+        v.set_chord(chord);
+        self.verification = Some(v);
+        self.refresh_checkup_panel();
+    }
+
+    fn save_tour(&mut self) {
+        let (Some(tour), Some(path)) = (&self.tour, self.tour_path()) else {
+            return;
+        };
+        if let Err(e) = tour.save(&path) {
+            self.status.upsert(
+                StatusId::SaveError,
+                format!("Check Piano not saved: {}", e),
+                Severity::Warning,
+                None,
+                Instant::now(),
+            );
+        }
+    }
+
+    fn refresh_checkup_panel(&mut self) {
+        use crate::ui::screens::verify::{panel, Exit, Heard};
+        let Some(tour) = &self.tour else {
+            self.tour_panel = None;
+            return;
+        };
+        self.tour_panel = Some(match &self.verification {
+            None => crate::ui::screens::checkup::summary(tour),
+            Some(v) => {
+                let heard = self
+                    .verify_heard
+                    .filter(|h| h.2.elapsed() < HEARD_FOR)
+                    .map(|(cents, confidence, _)| Heard { cents, confidence });
+                let mut p = panel(v, &self.recorder, heard, Exit::Tour);
+                let first = v.current().is_some_and(|(_, i, _)| i == 1);
+                if first && matches!(v.phase(), Phase::Ready) {
+                    p.help = "[Space] Record  [S] Skip this note  [Esc] Stop (resumes later)"
+                        .to_string();
+                }
+                p
+            }
+        });
+    }
+
+    /// Keys in Check Piano.
+    fn handle_checkup_key(&mut self, key: KeyCode) {
+        let lower = match key {
+            KeyCode::Char(c) => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+        // Stop, the tour kept: Check Piano resumes it.
+        if key == KeyCode::Esc || lower == Some('q') {
+            let finished = self.verification.is_none();
+            self.recorder.stop();
+            self.save_tour();
+            self.verification = None;
+            self.tour = None;
+            self.tour_panel = None;
+            if lower == Some('q') {
+                self.quit();
+                return;
+            }
+            self.state = AppState::ModeSelect;
+            if !finished {
+                self.status.upsert(
+                    StatusId::ResumeWarning,
+                    "Check Piano saved: pick it again to resume",
+                    Severity::Info,
+                    Some(Duration::from_secs(10)),
+                    Instant::now(),
+                );
+            }
+            return;
+        }
+        let Some(v) = &mut self.verification else {
+            // The summary.
+            if key == KeyCode::Enter {
+                self.tour = None;
+                self.tour_panel = None;
+                self.state = AppState::ModeSelect;
+            }
+            return;
+        };
+        let now = Instant::now();
+        let first = v.current().is_some_and(|(_, i, _)| i == 1);
+        match (v.phase(), key, lower) {
+            (Phase::Ready, _, Some('s')) if first => {
+                let midi = v.midi;
+                if let Some(t) = &mut self.tour {
+                    t.skip(midi);
+                }
+                self.save_tour();
+                self.next_tour_note();
+                return;
+            }
+            (Phase::Ready | Phase::Problem(_), KeyCode::Enter, _)
+            | (Phase::Ready | Phase::Problem(_), _, Some(' ')) => v.start(&self.recorder, now),
+            (Phase::Ready | Phase::Problem(_) | Phase::Done(_) | Phase::Failed(_), _, Some('b')) => {
+                v.back(&self.recorder)
+            }
+            (Phase::Recording, _, Some('r')) => v.redo(&self.recorder),
+            (Phase::Problem(_), _, Some('g')) => v.keep_anyway(),
+            (Phase::Done(_) | Phase::Failed(_), _, Some('v')) => v.restart(&self.recorder),
+            (Phase::Done(report), KeyCode::Enter, _) | (Phase::Done(report), _, Some('n')) => {
+                let report = (**report).clone();
+                if let Some(t) = &mut self.tour {
+                    t.keep(&report);
+                }
+                self.save_tour();
+                self.next_tour_note();
+                return;
+            }
+            _ => {}
+        }
+        self.refresh_checkup_panel();
+    }
+
     /// C during a session: open "Record a chord", the major triad on the
     /// note on screen to start with.
     fn open_chord_form(&mut self) {
@@ -2609,6 +2790,7 @@ impl App {
             SelectedMode::Profile => {
                 self.start_profiling();
             }
+            SelectedMode::Check => self.start_checkup(),
             SelectedMode::WorstFirst => {
                 self.temperament = Temperament::with_a4(self.configured_a4);
                 let tuning_order = match &self.profile {
@@ -3444,6 +3626,15 @@ impl App {
                     }
                 }
             }
+            AppState::Checkup => {
+                // What the microphone hears before [Space]: the key struck.
+                if let Some(v) = &self.verification {
+                    if confidence > 0.6 && freq > 0.0 {
+                        let cents = 1200.0 * (freq as f64 / v.target_hz).log2();
+                        self.verify_heard = Some((cents as f32, confidence, Instant::now()));
+                    }
+                }
+            }
             AppState::Tuning => {
                 // Verifying: the takes are being recorded, no needle and
                 // no lock beep (the microphone would record it).
@@ -3885,6 +4076,8 @@ impl App {
     /// Reset to start a new session.
     fn reset(&mut self) {
         self.leave_verification();
+        self.tour = None;
+        self.tour_panel = None;
         self.state = AppState::ModeSelect;
         self.flow = None;
         self.profiling = None;
@@ -3948,6 +4141,18 @@ impl App {
             AppState::Complete => {
                 if let Some(complete) = &self.complete {
                     frame.render_widget(complete, area);
+                }
+            }
+            AppState::Checkup => {
+                if let (Some(tour), Some(panel)) = (&self.tour, &self.tour_panel) {
+                    let midi = self.verification.as_ref().map(|v| v.midi);
+                    frame.render_widget(
+                        super::screens::checkup::CheckupView {
+                            title: super::screens::checkup::title(tour, midi),
+                            panel,
+                        },
+                        area,
+                    );
                 }
             }
         }
@@ -4138,6 +4343,7 @@ impl App {
             SelectedMode::ConcertPitch => "Concert Pitch",
             SelectedMode::Profile => "Profile",
             SelectedMode::WorstFirst => "Worst Notes First",
+            SelectedMode::Check => "Check Piano",
         };
 
         let input = match &self.input_device {
@@ -5088,6 +5294,33 @@ mod tests {
         app.skip_note();
         let t = screen_text(&app, 120, 40);
         assert!(!t.contains("Compromise ("), "{t}");
+    }
+
+    #[test]
+    fn test_check_piano_verifies_key_after_key() {
+        let mut app = App::new();
+        app.set_sample_rate(48_000);
+        app.stringing = Stringing::parse("C2,G3").unwrap();
+        app.mode_select.select(SelectedMode::Check);
+        app.start_session();
+        assert_eq!(app.state, AppState::Checkup);
+        let v = app.verification.as_ref().expect("A0 first");
+        assert_eq!((v.midi, v.strings), (21, 1));
+        let help = &app.tour_panel.as_ref().unwrap().help;
+        assert!(help.contains("[S] Skip this note"), "{help}");
+        // The microphone listens around the key's target.
+        assert!(app.current_target_freq().is_some_and(|f| (f - 27.5).abs() < 1.0));
+        // S skips it: A#0 next.
+        app.handle_key(KeyCode::Char('s'));
+        assert_eq!(app.verification.as_ref().unwrap().midi, 22);
+        assert_eq!(app.tour.as_ref().unwrap().skipped, vec![21]);
+        // Space records its first take.
+        app.handle_key(KeyCode::Char(' '));
+        assert!(matches!(app.verification.as_ref().unwrap().phase(), Phase::Recording));
+        // Esc stops, back to the menu.
+        app.handle_key(KeyCode::Esc);
+        assert_eq!(app.state, AppState::ModeSelect);
+        assert!(app.tour.is_none() && app.verification.is_none());
     }
 
     #[test]
