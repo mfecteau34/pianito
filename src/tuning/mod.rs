@@ -15,6 +15,7 @@ pub mod profile;
 pub mod session;
 pub mod stretch;
 pub mod temperament;
+pub mod tour;
 pub mod tuning_file;
 pub mod verification;
 
