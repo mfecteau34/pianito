@@ -640,8 +640,12 @@ pub const COMPROMISE_GAIN: f64 = 0.7;
 /// A string this close to its compromise aim (cents) is left: the
 /// unison's slowest beat is found by ear around it.
 pub const COMPROMISE_SLACK: f64 = 1.0;
-/// Nor is a shift under this (cents) worth advising.
-pub const COMPROMISE_MIN_SHIFT: f64 = 2.0;
+/// Nor is a shift under this (cents) worth advising. F#3, 22 Dec. 2026:
+/// at 2 c, a best shift of 1.7 c (1.0 -> 0.5 beat a second on partials
+/// 2-5, 2.7 -> 0.6 up to partial 8) went unadvised while the unison
+/// sounded plainly off; at 1 c, C#3, F#2 and G2 get one too (1.5 to 2 c),
+/// the other compromises unchanged.
+pub const COMPROMISE_MIN_SHIFT: f64 = 1.0;
 
 /// Where two strings whose overtones run apart beat slowest.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1686,6 +1690,18 @@ mod tests {
         // Three strings: no compromise between two.
         r.strings = 3;
         assert_eq!(r.overtones(), None);
+    }
+
+    #[test]
+    fn a_small_compromise_is_advised_too() {
+        // F#3, 22 Dec. 2026: -0.5 / +2.3 on the needle, the unison plainly
+        // off; best shift 1.7 c between the strings.
+        let gaps = vec![(2, -1.8), (3, -6.2), (4, -3.5), (5, -4.0)];
+        let readings = [reading(1, -0.455), reading(2, 2.285)];
+        let (advice, (now, best)) = compromise_advice(&readings, &gaps, 184.42).unwrap();
+        assert!(now > 1.0 && best < 0.7 * now, "{now} {best}");
+        let aim = |s: u8| advice.iter().find(|a| a.string == s).map(|a| a.aim);
+        assert_eq!((aim(1), aim(2)), (Some(1.5), Some(-0.5)), "{advice:?}");
     }
 
     #[test]
