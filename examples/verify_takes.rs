@@ -65,7 +65,10 @@ fn report(args: &[String]) {
     let mut r = Report::build(note, midi, target, strings, tolerance, &analyses);
     if let (Some("--keep"), Some(store)) = (args.get(5).map(String::as_str), args.get(6)) {
         let canonical = folder.canonicalize().expect("folder");
-        let time = canonical.file_name().and_then(|t| t.to_str()).expect("HHhMM");
+        let time = canonical
+            .file_name()
+            .and_then(|t| t.to_str())
+            .expect("HHhMM");
         let day = canonical
             .parent()
             .and_then(|d| d.file_name())

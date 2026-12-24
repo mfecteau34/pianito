@@ -11,7 +11,7 @@ use crate::audio::verify::ValueSource;
 use crate::audio::Recorder;
 use crate::tuning::chord_advice::ChordAim;
 use crate::tuning::verification::{
-    string_name, Overtones, AIM_CENTS, Phase, Reason, Report, Room, StringReading, Verification,
+    string_name, Overtones, Phase, Reason, Report, Room, StringReading, Verification, AIM_CENTS,
 };
 use crate::ui::screens::tuning::VerifyPanel;
 use crate::ui::theme::Theme;
@@ -81,7 +81,12 @@ pub enum Exit {
 /// The panel for `v` as it stands (`recorder`: for the time left; `heard`:
 /// what the microphone hears, shown before [Space]; `exit`: the report's
 /// keys).
-pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>, exit: Exit) -> VerifyPanel {
+pub fn panel(
+    v: &Verification,
+    recorder: &Recorder,
+    heard: Option<Heard>,
+    exit: Exit,
+) -> VerifyPanel {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let title = |text: String| Line::from(Span::styled(text, Theme::title()));
     let current = v.current();
@@ -142,7 +147,8 @@ pub fn panel(v: &Verification, recorder: &Recorder, heard: Option<Heard>, exit: 
                 )));
             }
             heard_lines(v, heard, &mut lines);
-            "[Space] Record it again  [G] Keep it anyway  [B] Previous take  [Esc] Leave".to_string()
+            "[Space] Record it again  [G] Keep it anyway  [B] Previous take  [Esc] Leave"
+                .to_string()
         }
         Phase::Analyzing => {
             lines.push(title(format!("Verify {}", v.note)));
@@ -663,7 +669,10 @@ mod tests {
             judged: false,
         });
         let t = lines_of(&r);
-        assert!(t.contains("compromise not reached: the note at +0.4 c"), "{t}");
+        assert!(
+            t.contains("compromise not reached: the note at +0.4 c"),
+            "{t}"
+        );
         assert!(t.contains("fine if left on purpose"), "{t}");
         // Judged around it, a string off: off the chord's aim.
         r.chord = Some(ChordCheck {
@@ -689,7 +698,9 @@ mod tests {
             chords: "C2-E2-G2".into(),
         };
         let line = |r: Option<&Report>, c: Option<&ChordAim>| {
-            stored_advice(r, c).map(|l| l.to_string()).unwrap_or_default()
+            stored_advice(r, c)
+                .map(|l| l.to_string())
+                .unwrap_or_default()
         };
         // D#2, 18 Dec. 2026: a unison compromise (+5.0 / -4.0).
         let mut r = report(vec![]);
@@ -714,7 +725,10 @@ mod tests {
         // Overtones that agree, and the chord.
         r.overtone_gaps = vec![(2, -0.3), (3, 0.7), (4, -0.4), (5, -0.5)];
         let t = line(Some(&r), Some(&chord));
-        assert!(t.contains("every string at -2.5 c") && t.contains("Overtones agree"), "{t}");
+        assert!(
+            t.contains("every string at -2.5 c") && t.contains("Overtones agree"),
+            "{t}"
+        );
         assert_eq!(line(None, None), "");
     }
 

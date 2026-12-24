@@ -20,8 +20,7 @@ use crate::tuning::pitch_advice::note_name;
 use crate::tuning::profile::validate_profile_name;
 use crate::tuning::stretch::StretchMode;
 use crate::tuning::tuning_file::{
-    ProfileRef, StoredCurve, TuningSettings, RAISE_CAP_RANGE, RAISE_WAIT_RANGE,
-    TOUCH_UP_RANGE,
+    ProfileRef, StoredCurve, TuningSettings, RAISE_CAP_RANGE, RAISE_WAIT_RANGE, TOUCH_UP_RANGE,
 };
 use crate::ui::screens::files::TextField;
 use crate::ui::theme::Theme;

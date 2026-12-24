@@ -178,10 +178,8 @@ impl ModeSelectScreen {
     /// `D`: on a resume entry, ask to remove it from the menu (its box
     /// asks to confirm). Returns whether it asks.
     pub fn ask_dismiss(&mut self) -> bool {
-        self.confirm_dismiss = matches!(
-            self.focused(),
-            Entry::ResumeTuning | Entry::ResumeProfiling
-        );
+        self.confirm_dismiss =
+            matches!(self.focused(), Entry::ResumeTuning | Entry::ResumeProfiling);
         self.confirm_dismiss
     }
 
@@ -473,7 +471,12 @@ impl Widget for &ModeSelectScreen {
                 let used = head.chars().count() + 3;
                 let width = (option_area.width as usize).saturating_sub(used);
                 if let Some(line) = wrap_words(short, width, 1).first() {
-                    buf.set_string(option_area.x + used as u16, option_area.y, line, Theme::muted());
+                    buf.set_string(
+                        option_area.x + used as u16,
+                        option_area.y,
+                        line,
+                        Theme::muted(),
+                    );
                 }
                 continue;
             }

@@ -458,7 +458,11 @@ impl TuningScreen {
                     None => "note".to_string(),
                     Some(step) => {
                         let name = step.title().trim_start_matches("Tune ").to_string();
-                        let first = if self.string_count == 3 { "center" } else { "left" };
+                        let first = if self.string_count == 3 {
+                            "center"
+                        } else {
+                            "left"
+                        };
                         if step.is_match() {
                             format!("{name}, with the {first}")
                         } else {
@@ -1100,7 +1104,9 @@ mod tests {
 
     #[test]
     fn test_help_line_offers_the_menu_and_fits_80_columns() {
-        for (width, progress, chord) in [(110u16, true, true), (100, false, true), (80, false, false)] {
+        for (width, progress, chord) in
+            [(110u16, true, true), (100, false, true), (80, false, false)]
+        {
             let screen = TuningScreen::new("A4", 0, 88, 440.0, 1, 69);
             let area = Rect::new(0, 0, width, 30);
             let mut buf = Buffer::empty(area);

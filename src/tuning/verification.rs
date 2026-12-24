@@ -615,7 +615,8 @@ impl Report {
         {
             return None;
         }
-        if let Some((aims, c)) = compromise_aims(&self.readings, &self.overtone_gaps, self.target_hz)
+        if let Some((aims, c)) =
+            compromise_aims(&self.readings, &self.overtone_gaps, self.target_hz)
         {
             return Some(Overtones::Compromise {
                 aims,

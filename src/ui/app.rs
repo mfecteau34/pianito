@@ -24,8 +24,8 @@ use crate::tuning::Stringing;
 use super::components::{settings, HelpOverlay, SettingsOverlay, SettingsView};
 use super::screens::{
     a4_advice::{TargetChoice, TargetOption},
-    files::{FileEntry, FilesAction},
     chord::{ChordForm, ChordFormAction},
+    files::{FileEntry, FilesAction},
     fix_note::{FixNoteAction, FixNoteForm},
     mode_select::SelectedMode,
     raise_plan::{RaiseChoice, RaisePlanScreen},
@@ -1575,9 +1575,10 @@ impl App {
         } else {
             None
         };
-        let chord_advice = self.chord_recording.as_ref().and_then(|c| {
-            c.result().map(|k| k.chord.clone())
-        });
+        let chord_advice = self
+            .chord_recording
+            .as_ref()
+            .and_then(|c| c.result().map(|k| k.chord.clone()));
         let chord_advice = chord_advice.and_then(|name| {
             let tolerance = self.tolerance as f64;
             self.chords().advice_for_chord(&name, tolerance)
@@ -1599,7 +1600,12 @@ impl App {
                             confidence,
                         },
                     );
-                    Some(crate::ui::screens::verify::panel(v, &self.recorder, heard, exit))
+                    Some(crate::ui::screens::verify::panel(
+                        v,
+                        &self.recorder,
+                        heard,
+                        exit,
+                    ))
                 }
                 None if self.tuned => Some(crate::ui::screens::verify::tuned_panel(
                     tuning.note_name(),
@@ -2288,7 +2294,10 @@ impl App {
             None
         };
         let tolerance = self.tolerance as f64;
-        let chord = self.chords().aim(midi, tolerance).map(|a| (a.chords, a.shift));
+        let chord = self
+            .chords()
+            .aim(midi, tolerance)
+            .map(|a| (a.chords, a.shift));
         let mut v = Verification::new(
             &note,
             midi,
@@ -2395,9 +2404,11 @@ impl App {
             }
             (Phase::Ready | Phase::Problem(_), KeyCode::Enter, _)
             | (Phase::Ready | Phase::Problem(_), _, Some(' ')) => v.start(&self.recorder, now),
-            (Phase::Ready | Phase::Problem(_) | Phase::Done(_) | Phase::Failed(_), _, Some('b')) => {
-                v.back(&self.recorder)
-            }
+            (
+                Phase::Ready | Phase::Problem(_) | Phase::Done(_) | Phase::Failed(_),
+                _,
+                Some('b'),
+            ) => v.back(&self.recorder),
             (Phase::Recording, _, Some('r')) => v.redo(&self.recorder),
             (Phase::Problem(_), _, Some('g')) => v.keep_anyway(),
             (Phase::Done(_) | Phase::Failed(_), _, Some('v')) => v.restart(&self.recorder),
@@ -2502,15 +2513,16 @@ impl App {
             (KeyCode::Enter, _) if done => {
                 self.chord_recording = None;
             }
-            (KeyCode::Enter, _) | (_, Some(' ')) if ready || problem => c.start(&self.recorder, now),
+            (KeyCode::Enter, _) | (_, Some(' ')) if ready || problem => {
+                c.start(&self.recorder, now)
+            }
             (_, Some('b')) if ready || problem || done || failed => c.back(&self.recorder),
             (_, Some('r')) if recording => c.redo(&self.recorder),
             (_, Some('g')) if problem => c.keep_anyway(),
             (_, Some('c')) if done || failed => c.restart(&self.recorder),
             (_, Some('f')) | (_, Some('d')) if done => {
                 let tolerance = self.tolerance as f64;
-                let advice =
-                    name.and_then(|n| self.chords().advice_for_chord(&n, tolerance));
+                let advice = name.and_then(|n| self.chords().advice_for_chord(&n, tolerance));
                 match (lower, advice) {
                     (Some('f'), Some(ChordAdvice::Aim { midi, .. })) => {
                         self.chord_recording = None;
@@ -4749,7 +4761,10 @@ mod tests {
         app.tick(Instant::now());
         let t = screen_text(&app, 120, 40);
         assert!(t.contains("D#6 · tuned"), "{t}");
-        assert!(t.contains("[V] Verify it  [Enter] Back to the session"), "{t}");
+        assert!(
+            t.contains("[V] Verify it  [Enter] Back to the session"),
+            "{t}"
+        );
         app.handle_key(KeyCode::Enter);
         assert!(!app.tuning.as_ref().unwrap().is_fix());
         let flow = app.flow.as_ref().unwrap();
@@ -5082,8 +5097,13 @@ mod tests {
         assert_eq!(wrapped_rows("aaaa bbbb cccc dddd eeee", 9), 3);
         let mut app = concert_app();
         let msg = "Compromise: left string +5.0 c, right string -4.0 c on the needle (its target doesn't change). Now the left string alone (mute the others), then both strings: stop where the unison beats slowest. [Space] verifies again; on its first screen, 2 for the other string";
-        app.status
-            .upsert(StatusId::SaveError, msg, Severity::Info, None, Instant::now());
+        app.status.upsert(
+            StatusId::SaveError,
+            msg,
+            Severity::Info,
+            None,
+            Instant::now(),
+        );
         let t = screen_text(&app, 100, 40).replace('\n', " ");
         let squeezed: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(squeezed.contains("2 for the other string"), "{t}");
@@ -5116,7 +5136,10 @@ mod tests {
         assert!(text.contains("G3 · tuned"), "{text}");
         assert!(text.contains("center string"), "{text}");
         assert!(text.contains("right string, with the center"), "{text}");
-        assert!(text.contains("[V] Verify it  [N] Done, next note"), "{text}");
+        assert!(
+            text.contains("[V] Verify it  [N] Done, next note"),
+            "{text}"
+        );
         app.handle_key(KeyCode::Char('v'));
         assert!(app.verification.is_some());
         assert_eq!(
@@ -5294,14 +5317,19 @@ mod tests {
         let help = &app.tour_panel.as_ref().unwrap().help;
         assert!(help.contains("[S] Skip this note"), "{help}");
         // The microphone listens around the key's target.
-        assert!(app.current_target_freq().is_some_and(|f| (f - 27.5).abs() < 1.0));
+        assert!(app
+            .current_target_freq()
+            .is_some_and(|f| (f - 27.5).abs() < 1.0));
         // S skips it: A#0 next.
         app.handle_key(KeyCode::Char('s'));
         assert_eq!(app.verification.as_ref().unwrap().midi, 22);
         assert_eq!(app.tour.as_ref().unwrap().skipped, vec![21]);
         // Space records its first take.
         app.handle_key(KeyCode::Char(' '));
-        assert!(matches!(app.verification.as_ref().unwrap().phase(), Phase::Recording));
+        assert!(matches!(
+            app.verification.as_ref().unwrap().phase(),
+            Phase::Recording
+        ));
         // Esc stops, back to the menu.
         app.handle_key(KeyCode::Esc);
         assert_eq!(app.state, AppState::ModeSelect);
@@ -5325,7 +5353,10 @@ mod tests {
         assert!(app.chord_form.is_some());
         app.handle_key(KeyCode::Backspace);
         app.handle_key(KeyCode::Enter);
-        let c = app.chord_recording.as_ref().expect("Enter starts the recording");
+        let c = app
+            .chord_recording
+            .as_ref()
+            .expect("Enter starts the recording");
         assert_eq!(c.chord.name(), "E2-G#2-B2");
         assert!(app.tuning.as_ref().unwrap().has_panel());
         // No needle while recording; Esc comes back to the note.
@@ -5412,7 +5443,10 @@ mod tests {
             app.update_pitch(note, 0.9);
             app.confirm_note();
         }
-        assert!(app.tuned, "the fix's \"tuned\" screen, although the option is off");
+        assert!(
+            app.tuned,
+            "the fix's \"tuned\" screen, although the option is off"
+        );
         app.handle_key(KeyCode::Char('v'));
         assert!(app.verification.is_some());
         record_takes(&mut app, &[0.0, 0.1, 0.2]);

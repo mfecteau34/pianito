@@ -626,7 +626,10 @@ impl PitchDetector {
         if peak.prominence < Self::TOP_MIN_PROMINENCE || peak.dominance < Self::TOP_MIN_DOMINANCE {
             return Err(DetectError::NoPitch);
         }
-        if self.partial_analyzer.has_octave_below(samples, peak.frequency) {
+        if self
+            .partial_analyzer
+            .has_octave_below(samples, peak.frequency)
+        {
             return Err(DetectError::NoPitch);
         }
         Ok(PitchResult {
