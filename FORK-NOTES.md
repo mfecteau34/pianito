@@ -16,11 +16,13 @@ make it easy to see what exists and pick whatever is useful.
 
 ## Where it stands
 
-- Branch: `feat/verify-note`, version 0.5.0. 107 commits (plus 2 merges) on
-  top of upstream `379ab15` ("scrub paths, planning files...").
-- It does **not** contain anything merged upstream after `379ab15`: #95, #97,
-  #98 to #108.
-- `cargo test --release`: 854 tests pass. Clippy is clean, except the
+- Branch: `feat/verify-note`, version 0.5.0. It forked from upstream
+  `379ab15` ("scrub paths, planning files...") and has since merged upstream
+  `main` up to `61c9ca2` (#106), on 24 Dec. 2026. On top of that: 108 commits
+  of its own.
+- Merging this branch into upstream `main` (as of `61c9ca2`) gives no
+  conflict.
+- `cargo test --release`: 865 tests pass. Clippy is clean, except the
   `homepage` warning and the unused `dasp` dependency already there upstream.
 - Tested on one upright only (three registers of stringing: one string up to
   B1, two from C2, three from G3).
@@ -82,8 +84,11 @@ take care of strings left apart.
 
 ## Overlap with upstream
 
-The first three commits are the fixes reported in #96. #97 covers all three
-with the same design, so they can be ignored:
+The fork's first three commits are the fixes reported in #96. #97 covers all
+three with the same design. Measured on the 26 Nov. single-string sweep of the
+upright (guided reading against `truth.py`'s partial 1), the two read within
+0.9 c of each other on every key, with the same share of frames read. When the
+fork merged upstream, it kept #97's code and dropped its own copies:
 
 | Fork commit | Superseded by |
 |---|---|
@@ -91,31 +96,28 @@ with the same design, so they can be ignored:
 | `e937f6b` fix(pitch): read the fundamental, not YIN's period, from C3 up | #97 |
 | `b46e804` fix(pitch): stop room noise from tripping the octave-below guard | #97 |
 
-Measured on the 26 Nov. single-string sweep of the upright (guided reading
-against `truth.py`'s partial 1): #97 and these three commits read within
-0.9 c of each other on every key, with the same share of frames read.
+The merge (`e4391b6`) also takes #104, #105 and #106 as they are. Two
+choices differ from upstream:
 
-The fork has nothing equivalent to #104, #105 or #106.
+- **#95 (auto-start) is left out.** The fork starts on the tuning-file list,
+  then the menu, because its workflow goes through several menu entries
+  (Profile Piano, Review profile, Check Piano, the tuning). `--profile` also
+  already meant something else here: it loads a saved profile file
+  (`--profile FILE`). So there is no `--menu`, and `--quick` preselects Quick
+  Tune in the menu.
+- The top-octave spectral reading (section 1) runs behind #106's octave
+  guard.
 
-Merging `origin/main` into the fork today conflicts in 10 files: `Cargo.toml`,
-`Cargo.lock`, `README.md`, `src/audio/pitch.rs`, `src/config.rs`,
-`src/main.rs`, `src/ui/app.rs`, `src/ui/components/help.rs`,
-`src/ui/screens/profiling.rs`, `tests/detection.rs`.
+Checked after the merge: the 26 Nov. sweep reads the same as before it
+(guided within 0.3 c, steady within 0.9 c on every key), and the 95 Verify
+note folders kept on the upright give byte-identical reports.
 
-## How the commits depend on each other
+## How to take something from the fork
 
-Most commits build on the ones before them. Taken one at a time on today's
-`origin/main`, only five apply without conflict:
-
-- `93c62cb` feat(audio): steady guided reading from the steadiest partials
-- `4bd08e1` fix(ui): smooth the profiling screen's needle like the tuning screen's
-- `9a6d238` fix(tuning): a session shorter than the keyboard finishes at its last note
-- `1d9eaa9` (ignore a local notes file: not useful upstream)
-- `d74b991` (a field-recording example in French: not useful upstream)
-
-For anything else, the practical route is for the fork to first merge
-`origin/main`, then carve the requested feature into its own branch on top of
-upstream. Ask for any item below and that can be done.
+Since the fork contains upstream `main`, the whole branch merges into it
+without conflict. Taking only part of it is harder: most commits build on the
+ones before them. Ask for any item below and it can be carved into its own
+branch on top of upstream `main`.
 
 ## What the fork adds, by area
 
@@ -124,7 +126,7 @@ Commits are listed in order. Short ids are the fork's.
 ### 1. Readings (audio)
 
 - **Steady reading** (`93c62cb`): the live needle reads the steadiest partials
-  of the strike instead of partial 1 frame by frame. Applies alone.
+  of the strike instead of partial 1 frame by frame.
 - **Top octave from the band's spectral peak** (`45f73ea`), start pitch of the
   top octave from the strike (`3188b13`).
 - **Stiffness model for partial 1 in C3-B4** (`1aff326`): places partial 1
