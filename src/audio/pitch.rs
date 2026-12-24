@@ -54,17 +54,6 @@ pub struct PitchDetector {
     partial_analyzer: PartialAnalyzer,
 }
 
-/// How far an octave-below note's odd partial may sit from `n * reading / 2`
-/// and still count (issue #82). Its stiffness and the reading's own error
-/// account for a few cents; a noise peak lands anywhere in a ~1400-cent band.
-const SUB_OCTAVE_POSITION_CENTS: f32 = 30.0;
-
-/// Weight an octave-below note's odd partial needs, relative to the strongest
-/// partial of that analysis (its 2nd, at the reading), to count (issue #82). A
-/// real octave-below strike's partial 1 or 3 is tens of percent of its 2nd;
-/// a room's noise floor under a struck note sits at a few percent.
-const SUB_OCTAVE_MIN_RATIO: f32 = 0.1;
-
 impl PitchDetector {
     /// Minimum amount by which the `2*tau` dip must beat the current dip for
     /// the octave post-check to move down an octave. Compared against
@@ -74,31 +63,21 @@ impl PitchDetector {
     /// true-fundamental dip an octave down (gap >= ~0.012).
     const OCTAVE_MARGIN: f32 = 0.01;
 
-    /// Floor above which a coarse YIN candidate is re-read from the FFT peak
-    /// of the fundamental.
+    /// Floor above which a YIN candidate gets spectral refinement. It matches
+    /// [`BASS_PARTIAL_MAX_TARGET_HZ`](Self::BASS_PARTIAL_MAX_TARGET_HZ), where
+    /// the partial fit takes over.
     ///
-    /// Two reasons to refine, one per register:
-    /// - Treble (issue #14): the integer-lag grid coarsens fast (~41
-    ///   cents/step at C6, ~165 at C8), and three-point parabolic
-    ///   interpolation on the CMND curve can't recover tuner-grade accuracy
-    ///   from it.
-    /// - C3 to C6: the grid is fine, but YIN measures the waveform's
-    ///   quasi-period, and a stiff string's upper partials sit sharp of
-    ///   `n * f0`. Strong 2nd-4th partials pull that period short, so YIN
-    ///   read real single strings 3-13 c sharp of their fundamental (A4: +8.6
-    ///   c on an upright, unison muted; a synthetic stiff-string corpus: up to
-    ///   +5 c at C3-F#3). The same bias is why guided mode below C3 skips
-    ///   YIN for the partial fit (issue #15).
-    ///
-    /// So the floor sits at that bass hand-off: everything YIN measures is
-    /// refined.
-    const SPECTRAL_REFINE_FLOOR_HZ: f32 = 130.813;
+    /// Two errors need it. In the treble the integer-lag grid is coarse (issue
+    /// #14): ~41 cents/step at C6, ~165 at C8. From C3 up, YIN also measures
+    /// the waveform's quasi-period, which a stiff string's sharp partials 2-4
+    /// pull short, so the note reads several cents sharp of its fundamental
+    /// (issue #96).
+    const SPECTRAL_REFINE_FLOOR_HZ: f32 = Self::BASS_PARTIAL_MAX_TARGET_HZ;
 
-    /// Most a spectral refinement may move the YIN candidate, in cents, below
-    /// the treble (see [`Self::refine_spectral`]): several times the
-    /// inharmonic bias it corrects, well under the ~100 c to a neighbouring
-    /// note or a stray hum peak.
-    const REFINE_MAX_SHIFT_CENTS: f32 = 50.0;
+    /// How far the spectral peak may sit from YIN's candidate, in cents. YIN's
+    /// stiffness error stays under 20 cents, so a peak further away is hum or
+    /// another string. The treble allows two lag steps where that is wider.
+    const REFINE_LIMIT_CENTS: f32 = 50.0;
 
     /// From this target up (C7; the floor sits a quarter tone under C7 at
     /// A4 = 440, so A4 calibration drift never moves C7 across it), guided mode
@@ -133,8 +112,7 @@ impl PitchDetector {
             threshold: 0.1,
             min_frequency: 27.5,   // A0
             max_frequency: 4186.0, // C8
-            // Only the fundamental is needed to refine YIN's candidate; skip
-            // searching for overtones the caller never asks for.
+            // The top-octave spectral reading only needs the band's peak.
             partials: PartialAnalyzer::new(sample_rate).with_max_partials(1),
             // Issue #15's fit only ever uses partials 2-6.
             partial_analyzer: PartialAnalyzer::new(sample_rate).with_max_partials(6),
@@ -238,6 +216,17 @@ impl PitchDetector {
         }
     }
 
+    /// Window of the FFT that profiling reads partials from. Below C4 it is the
+    /// whole capture: a shorter one cannot separate the low partials from the
+    /// previous key, which may still ring a semitone below (issue #96).
+    pub fn window_for_partials(target_hz: f32) -> Duration {
+        if target_hz < 261.626 {
+            Self::MAX_WINDOW
+        } else {
+            Self::window_for_target(target_hz)
+        }
+    }
+
     /// Detect pitch when the target note is known (guided mode).
     ///
     /// Two things the full-range [`detect`](Self::detect) can't do without the
@@ -336,10 +325,8 @@ impl PitchDetector {
 
         // Octave-below guard (issue #82): the clamp excludes 2*tau, so an
         // octave-below strike's 2nd partial locks onto the target and would
-        // otherwise read as a confidently in-tune note. Re-analyze the same
-        // window under f0 = reading/2 and reject when that note's own
-        // partials are there.
-        if self.octave_below_wins(samples, frequency) {
+        // otherwise read as a confidently in-tune note.
+        if self.partial_analyzer.has_octave_below(samples, frequency) {
             return Err(DetectError::NoPitch);
         }
 
@@ -435,13 +422,13 @@ impl PitchDetector {
         // Calculate frequency
         let frequency = self.sample_rate as f32 / refined_tau;
 
-        // Step 6: Spectral refinement (issue #14). The integer-lag grid is
-        // coarse in the treble (~165 cents/step at C8), and lower down YIN's
-        // period is pulled sharp by stiff upper partials; re-reading the
-        // fundamental's magnitude peak from an FFT of this same window with
-        // sub-bin interpolation gets tuner-grade accuracy YIN's time-domain
-        // estimate cannot.
-        let frequency = self.refine_spectral(samples, frequency);
+        // Step 6: Spectral refinement (issues #14 and #96), from C3 up. See
+        // `SPECTRAL_REFINE_FLOOR_HZ`.
+        let frequency = if frequency >= Self::SPECTRAL_REFINE_FLOOR_HZ {
+            self.refine_spectral(samples, frequency)
+        } else {
+            frequency
+        };
 
         // Calculate confidence (1 - cmnd value at the dip)
         let confidence = 1.0 - cmnd[tau].min(1.0);
@@ -614,37 +601,6 @@ impl PitchDetector {
         tau as f32 + delta.clamp(-1.0, 1.0)
     }
 
-    /// Refine a coarse YIN candidate to its sub-bin FFT peak (issue #14).
-    ///
-    /// `samples` must be the same window YIN just analyzed, so the spectral
-    /// search band the analyzer builds around `coarse_hz` is centered on the
-    /// note actually being read. YIN stays the candidate/octave selector;
-    /// this only sharpens the estimate, and only above
-    /// [`Self::SPECTRAL_REFINE_FLOOR_HZ`] (see there for why both registers
-    /// need it). Falls back to the coarse estimate unchanged if the analyzer
-    /// can't resolve a peak (e.g. a degenerate window), or if the peak it
-    /// finds is further from the candidate than YIN can plausibly be off:
-    /// [`Self::REFINE_MAX_SHIFT_CENTS`], or two lag steps in the treble where
-    /// a step is wider. A weak or absent fundamental leaves only noise or a
-    /// hum in its band, and that must not pass for the note.
-    fn refine_spectral(&self, samples: &[f32], coarse_hz: f32) -> f32 {
-        if coarse_hz < Self::SPECTRAL_REFINE_FLOOR_HZ {
-            return coarse_hz;
-        }
-        let Some(refined) = self.partials.refine_fundamental(samples, coarse_hz) else {
-            return coarse_hz;
-        };
-        // One integer-lag step at this pitch, in cents: ~1731 / tau.
-        let lag_step_cents = 1731.0 * coarse_hz / self.sample_rate as f32;
-        let max_shift = Self::REFINE_MAX_SHIFT_CENTS.max(2.0 * lag_step_cents);
-        let shift = 1200.0 * (refined / coarse_hz).log2();
-        if shift.abs() <= max_shift {
-            refined
-        } else {
-            coarse_hz
-        }
-    }
-
     /// Guided reading for the top of the keyboard
     /// ([`Self::TOP_SPECTRAL_FLOOR_HZ`] and up): the band's spectral peak,
     /// accepted when it rises over the band's noise floor
@@ -670,7 +626,7 @@ impl PitchDetector {
         if peak.prominence < Self::TOP_MIN_PROMINENCE || peak.dominance < Self::TOP_MIN_DOMINANCE {
             return Err(DetectError::NoPitch);
         }
-        if self.octave_below_wins(samples, peak.frequency) {
+        if self.partial_analyzer.has_octave_below(samples, peak.frequency) {
             return Err(DetectError::NoPitch);
         }
         Ok(PitchResult {
@@ -679,38 +635,20 @@ impl PitchDetector {
         })
     }
 
-    /// Decide whether an in-band `detect_for_target` reading is actually the
-    /// 2nd partial of the note an octave below the target (issue #82).
+    /// Move a YIN candidate onto the fundamental's spectral peak (issues #14
+    /// and #96).
     ///
-    /// The target-clamped search cannot tell the two apart: an octave-below
-    /// note's 2nd partial is periodic at the target, so it produces the same
-    /// in-band dip an in-tune fundamental does. The difference is the
-    /// octave-below note's *odd* partials, 1 and 3, at `reading_hz / 2` and
-    /// `3 * reading_hz / 2`: an in-tune note has nothing there. Re-analyze the
-    /// same window under that hypothesis and reject when either is found
-    /// where it belongs ([`SUB_OCTAVE_POSITION_CENTS`]) and with real weight
-    /// ([`SUB_OCTAVE_MIN_RATIO`]).
-    ///
-    /// Both conditions matter in a real room. The analyzer's search band for
-    /// partial 1 spans ~0.42 * f0 either side, and a home's noise floor (a
-    /// furnace fan, say) leaves *some* peak in it at 2-4% of the note: on an
-    /// upright's A4, single string, the old "any partial 1 at all" rule
-    /// rejected every frame of the loudest second of the strike, the noise
-    /// peak wandering between 135 and 258 Hz, never near 220.
-    fn octave_below_wins(&self, samples: &[f32], reading_hz: f32) -> bool {
-        let lower = reading_hz / 2.0;
-        if lower <= 0.0 {
-            return false;
-        }
-
-        let partials = self.partial_analyzer.analyze(samples, lower);
-        let strongest = partials.iter().map(|p| p.amplitude).fold(0.0f32, f32::max);
-        partials.iter().any(|p| {
-            (p.n == 1 || p.n == 3)
-                && p.amplitude >= SUB_OCTAVE_MIN_RATIO * strongest
-                && (1200.0 * (p.freq_hz / (f32::from(p.n) * lower)).log2()).abs()
-                    <= SUB_OCTAVE_POSITION_CENTS
-        })
+    /// `samples` must be the window YIN just analyzed. YIN still picks the
+    /// candidate and its octave. Returns the candidate unchanged when no peak
+    /// lies within [`REFINE_LIMIT_CENTS`](Self::REFINE_LIMIT_CENTS) of it, or
+    /// within two lag steps where that is wider.
+    fn refine_spectral(&self, samples: &[f32], coarse_hz: f32) -> f32 {
+        let lag = self.sample_rate as f32 / coarse_hz;
+        let two_lag_steps = 2.0 * 1200.0 * (1.0 + 1.0 / lag).log2();
+        let limit = Self::REFINE_LIMIT_CENTS.max(two_lag_steps);
+        self.partial_analyzer
+            .peak_near(samples, coarse_hz, limit)
+            .unwrap_or(coarse_hz)
     }
 }
 

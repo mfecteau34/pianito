@@ -7,9 +7,10 @@
 [![downloads](https://img.shields.io/crates/d/pianito.svg)](https://crates.io/crates/pianito)
 [![license: MIT](https://img.shields.io/crates/l/pianito.svg)](./LICENSE)
 
-<!-- TODO(#39): record the demo, then restore the hero image:
 ![pianito — a piano tuner for the terminal](docs/demo.gif)
--->
+
+*Recorded with a synthetic string instead of a piano. Run it yourself with
+`cargo run --release --example demo`.*
 
 pianito is a command-line piano tuner. It does real-time pitch detection (the
 YIN algorithm), measures each piano's inharmonicity from its own overtones, and
@@ -75,7 +76,7 @@ cargo binstall pianito
 
 ### From source
 
-Requires Rust 1.82+. On Linux, first install the ALSA
+Requires Rust 1.88+. On Linux, first install the ALSA
 development headers and `pkg-config`. cpal's ALSA backend links against
 `libasound` at build time:
 

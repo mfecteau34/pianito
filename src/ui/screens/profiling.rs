@@ -48,9 +48,9 @@ pub struct ProfilingScreen {
     /// Reset on a note advance only - NOT by `clear`, which fires whenever a
     /// frame drops below the confidence floor, i.e. mid-strike.
     ///
-    /// Each frame is kept with the pitch reading it was analyzed at, so a
-    /// confirm reduces only the frames that agree with the confirmed reading
-    /// (see [`READING_AGREEMENT_CENTS`]).
+    /// Each frame keeps the pitch it was read at. The previous key can still
+    /// be ringing when the note advances, and its frames must not count
+    /// towards the new strike (issue #96).
     partial_frames: Vec<(f32, Vec<Partial>)>,
     /// The profile being built.
     profile: PianoProfile,
@@ -357,27 +357,26 @@ impl ProfilingScreen {
     }
 
     /// Add one frame's measured partial spectrum to the current strike
-    /// (issues #22 / #86), with the pitch reading (Hz) it was analyzed at.
-    /// Called by `App` alongside `update`, once a raw audio window is
-    /// available to analyze. Frames accumulate until the note is
-    /// confirmed/skipped or stepped back; [`Self::current_partials`] exposes
-    /// the reduction of those agreeing with the current reading.
+    /// (issues #22 / #86). Called by `App` alongside `update`, once a raw
+    /// audio window is available to analyze. Frames accumulate until the note
+    /// is confirmed/skipped or stepped back; [`Self::current_partials`]
+    /// exposes their reduction.
+    ///
+    /// `reading_hz` is the pitch detected in the same window. The reduction
+    /// covers only the frames that agree with it.
     pub fn set_current_partials(&mut self, reading_hz: f32, partials: Vec<Partial>) {
         self.partial_frames.push((reading_hz, partials));
-        self.current_partials = self.reduce_frames_near(self.current_freq);
+        self.current_partials = self.partials_at(reading_hz);
     }
 
-    /// Reduce the strike's frames whose reading is within
-    /// [`READING_AGREEMENT_CENTS`] of `reading_hz` (all of them when there is
-    /// no reading).
-    fn reduce_frames_near(&self, reading_hz: Option<f32>) -> Vec<Partial> {
-        let frames: Vec<&[Partial]> = self
+    /// Reduce the frames read within [`READING_AGREEMENT_CENTS`] of
+    /// `reading_hz`.
+    fn partials_at(&self, reading_hz: f32) -> Vec<Partial> {
+        let frames: Vec<Vec<Partial>> = self
             .partial_frames
             .iter()
-            .filter(|(hz, _)| {
-                reading_hz.is_none_or(|r| cents_between(*hz, r).abs() <= READING_AGREEMENT_CENTS)
-            })
-            .map(|(_, partials)| partials.as_slice())
+            .filter(|(hz, _)| cents_between(*hz, reading_hz).abs() <= READING_AGREEMENT_CENTS)
+            .map(|(_, partials)| partials.clone())
             .collect();
         reduce_partial_frames(&frames)
     }
@@ -429,9 +428,9 @@ impl ProfilingScreen {
         // Record the reading with BOTH its measurement context (#20: the
         // target it was measured against + detection confidence) and its
         // captured partial spectrum (#22) - the latter reduced across the
-        // strike's frames rather than taken from the last one (#86), and only
-        // from frames read at this pitch: not the previous key's ringing tail.
-        let partials = self.reduce_frames_near(Some(freq));
+        // strike's frames rather than taken from the last one (#86).
+        // Only frames that agree with the confirmed reading count (#96).
+        let partials = self.partials_at(freq);
         self.reset_partials();
         self.reset_needle();
         self.profile.record_note_full(
@@ -504,6 +503,10 @@ impl ProfilingScreen {
     }
 }
 
+/// How far a frame's reading may sit from the confirmed one and still belong
+/// to the same strike. Half a semitone keeps the previous key out (issue #96).
+const READING_AGREEMENT_CENTS: f32 = 50.0;
+
 /// Frames whose own f0 estimate sits further than this from the strike's
 /// median f0 are dropped before reducing (issue #86). The analyzer
 /// occasionally locks onto an octave (or two) of a noisy strike - the field
@@ -511,14 +514,6 @@ impl ProfilingScreen {
 /// scatter on a clean strike is a few cents, so a semitone separates the two
 /// cleanly.
 const F0_AGREEMENT_CENTS: f32 = 100.0;
-
-/// Frames read further than this from the confirmed reading are left out of
-/// the recorded partials. Right after a confirm, profiling targets the next
-/// key up while the one just confirmed is still ringing; guided detection
-/// searches +-200 c, so it reads that tail (~-100 c) and its frames pile up
-/// ahead of the new strike's. A strike's own readings agree within a few
-/// cents; half a semitone separates the two.
-const READING_AGREEMENT_CENTS: f32 = 50.0;
 
 /// A frame's own fundamental estimate: the median of its partials'
 /// `freq_hz / n`. Independent of whether partial 1 was recovered at all (the
@@ -541,7 +536,7 @@ fn median(values: &mut [f32]) -> Option<f32> {
     }
     values.sort_by(f32::total_cmp);
     let mid = values.len() / 2;
-    Some(if values.len() % 2 == 0 {
+    Some(if values.len().is_multiple_of(2) {
         (values[mid - 1] + values[mid]) / 2.0
     } else {
         values[mid]
@@ -1082,6 +1077,28 @@ mod tests {
         screen.clear();
         let text = render_to_string(&screen, 80, 30);
         assert!(text.contains("Faded before settling"), "{text}");
+    }
+
+    #[test]
+    fn test_confirm_ignores_frames_of_the_previous_key() {
+        // Issue #96: right after a confirm the previous key's tail reads
+        // against the new target, and can outnumber the new strike's frames.
+        let mut screen = ProfilingScreen::new();
+        let previous = 27.5 * 2.0f32.powf(-1.0 / 12.0);
+        for _ in 0..5 {
+            screen.set_current_partials(previous, harmonic_frame(previous, &[(1, 0.9), (2, 0.6)]));
+        }
+        for _ in 0..3 {
+            screen.set_current_partials(27.5, harmonic_frame(27.5, &[(1, 0.5), (2, 0.4)]));
+        }
+        screen.update(27.5, 0.0, 0.9);
+        screen.confirm_note();
+
+        let recorded = screen.profile().notes[0].as_ref().expect("A0 recorded");
+        assert_eq!(
+            recorded.partials,
+            harmonic_frame(27.5, &[(1, 0.5), (2, 0.4)])
+        );
     }
 
     #[test]

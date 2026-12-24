@@ -23,11 +23,8 @@
 //!   guided mode's real call path (`detect_for_target`) rather than the blind
 //!   scan the rest of the corpus uses — see [`detect_lock_bass`] for why.
 //!
-//! No known-limitation keys remain: the C3–F#3 bass residual, where stiff
-//! partials dragged the plain YIN clamp > 5 cents sharp, was promoted once
-//! spectral refinement covered every register YIN measures. (The stiff
-//! treble and the weak-fundamental deep bass before it were promoted by #14
-//! and #15.)
+//! C3–F#3 used to be asserted as still failing (YIN reads a stiff string
+//! sharp). Issue #96's spectral refinement from C3 up promoted them.
 
 mod fixtures;
 
@@ -51,13 +48,10 @@ const CENTS_TOLERANCE: f32 = 5.0;
 // ---- Baseline registers (MIDI), measured from the committed generator. ------
 //
 // Boundaries are chosen with margin, not fitted to the exact cents of edge
-// keys: the reliable bands clear 5 cents by more than 2.5 cents, so ordinary
-// cross-platform float drift cannot flip a verdict — only a real detector
-// change can.
+// keys, so ordinary cross-platform float drift cannot flip a verdict.
 
-/// C3–B6: everything YIN measures with spectral refinement behind it. Must
-/// lock the right note within tolerance (the corpus reads +0.2 to +2.2 c here,
-/// its own stiff-string offset; see [`RELIABLE_TREBLE`]).
+/// C3–B6: must lock the right note within tolerance. C3–F#3 joined with issue
+/// #96's refinement.
 const RELIABLE: RangeInclusive<u8> = 48..=95;
 /// C2–C8: the fundamental is present, so the correct *note* must be identified.
 const RIGHT_NOTE: RangeInclusive<u8> = 36..=108;
@@ -120,7 +114,7 @@ impl Lock {
 ///
 /// This is deliberately the harder of the app's two call paths (see
 /// [`detect_lock_bass`] for the guided one): it is what pins the
-/// reliable/note-lock/known-fail bands above [`BASS_PARTIAL_RECOVERED`],
+/// reliable/note-lock bands above [`BASS_PARTIAL_RECOVERED`],
 /// none of which issue #15 touches.
 fn detect_lock_frequency(wav: &[u8]) -> Option<f32> {
     let mut source = WavAudioSource::new(Cursor::new(wav.to_vec())).expect("valid WAV");
@@ -249,7 +243,7 @@ impl KeyReport {
         } else if RELIABLE_TREBLE.contains(&m) {
             "reliable-treble (#14)"
         } else {
-            "transition"
+            "unclassified"
         }
     }
 

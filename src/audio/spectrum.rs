@@ -96,6 +96,23 @@ const DEFAULT_MAX_PARTIALS: u16 = 8;
 /// from being reported as a fabricated partial.
 const PEAK_FLOOR_RATIO: f32 = 0.02;
 
+/// How far below `n * f0` a peak may sit and still belong to the note, in
+/// [`PartialAnalyzer::analyze_excluding_flat`]. Half a semitone: past it, the
+/// previous key is the closer explanation.
+const FLAT_LIMIT_CENTS: f32 = 50.0;
+
+/// How close to its predicted place an octave-below note's odd partial must sit.
+const ODD_PARTIAL_CENTS: f32 = 30.0;
+
+/// Smallest odd partial, relative to the strongest one, that counts as a note
+/// an octave below. The upright in issue #96 had noise peaks at 2.5-4%.
+const ODD_PARTIAL_RATIO: f32 = 0.1;
+
+/// How far that odd partial must stand above the median magnitude around it.
+/// Once a note has decayed towards the room, noise alone clears
+/// [`ODD_PARTIAL_RATIO`].
+const ODD_PARTIAL_OVER_FLOOR: f32 = 4.0;
+
 /// Upper bound on the zero-padded transform size, so a pathologically long
 /// window can't allocate an enormous buffer.
 const MAX_FFT_SIZE: usize = 1 << 18;
@@ -109,6 +126,48 @@ struct MagnitudeSpectrum {
     mags: Vec<f32>,
     bin_hz: f32,
     s1: f32,
+}
+
+impl MagnitudeSpectrum {
+    /// Strongest local maximum in `low_hz..=high_hz`, as
+    /// `(sub-bin frequency, amplitude)`.
+    ///
+    /// The search starts from whole bins, so it can reach up to a bin outside
+    /// the band. The limits apply to the interpolated frequency: in the bass a
+    /// bin is wider than the gap to the previous key (issue #96).
+    fn peak_between(&self, low_hz: f32, high_hz: f32) -> Option<(f32, f32)> {
+        let mags = &self.mags;
+        let low = ((low_hz / self.bin_hz).floor() as usize).max(1);
+        let high = ((high_hz / self.bin_hz).ceil() as usize).min(mags.len().saturating_sub(2));
+        (low..=high)
+            .filter(|&i| mags[i] > 0.0 && mags[i] >= mags[i - 1] && mags[i] >= mags[i + 1])
+            .map(|i| {
+                let (delta, magnitude) = parabolic_peak(mags[i - 1], mags[i], mags[i + 1]);
+                ((i as f32 + delta) * self.bin_hz, magnitude)
+            })
+            .filter(|&(hz, _)| hz >= low_hz && hz <= high_hz)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(hz, magnitude)| (hz, 2.0 * magnitude / self.s1))
+    }
+
+    /// Median amplitude within `half_width_hz` of `hz`: the noise there, since
+    /// a few narrow peaks do not move a median.
+    fn floor_around(&self, hz: f32, half_width_hz: f32) -> f32 {
+        let last = self.mags.len().saturating_sub(1);
+        let low = (((hz - half_width_hz) / self.bin_hz).max(1.0) as usize).min(last);
+        let high = (((hz + half_width_hz) / self.bin_hz) as usize).min(last);
+        let mut band = self.mags[low..=high.max(low)].to_vec();
+        let mid = band.len() / 2;
+        let (_, median, _) = band.select_nth_unstable_by(mid, f32::total_cmp);
+        2.0 * *median / self.s1
+    }
+
+    /// [`peak_between`](Self::peak_between) for a band of `cents` either side
+    /// of `hz`.
+    fn peak_within(&self, hz: f32, cents: f32) -> Option<(f32, f32)> {
+        let ratio = 2.0f32.powf(cents / 1200.0);
+        self.peak_between(hz / ratio, hz * ratio)
+    }
 }
 
 impl PartialAnalyzer {
@@ -148,38 +207,85 @@ impl PartialAnalyzer {
         let Some(spectrum) = self.magnitude_spectrum(samples) else {
             return Vec::new();
         };
-        self.locate_partials(&spectrum, f0, b, 1, self.max_partials, None)
+        self.locate_partials(&spectrum, f0, b, 1, self.max_partials)
     }
 
-    /// Like [`analyze`](Self::analyze), but never reports a partial more than
-    /// `max_flat_cents` below its harmonic prediction `n * f0`.
+    /// [`analyze`](Self::analyze), ignoring peaks well flat of each prediction.
     ///
-    /// Stiffness only ever sharpens a string's partials, so a peak well flat
-    /// of `n * f0` belongs to another sound. The default search band reaches
-    /// ~0.42 * f0 below each prediction, wide enough to take in the key a
-    /// semitone down (-100 c). Profiling walks up chromatically, and the key
-    /// just confirmed is often still ringing, louder than the one just struck:
-    /// without this bound its partials get recorded as the new note's.
-    pub fn analyze_excluding_flat(
-        &self,
-        samples: &[f32],
-        f0: f32,
-        max_flat_cents: f32,
-    ) -> Vec<Partial> {
+    /// Profiling walks the keyboard in semitones, so the key confirmed a moment
+    /// ago is often still ringing 100 cents below the note being measured, and
+    /// `analyze`'s wide band can pick it up (issue #96). Stiffness only ever
+    /// moves a partial sharp, so nothing more than [`FLAT_LIMIT_CENTS`] below
+    /// `n * f0` belongs to this note. Only true local maxima count, so the
+    /// skirt of a louder peak just outside the band is not reported as a
+    /// partial.
+    pub fn analyze_excluding_flat(&self, samples: &[f32], f0: f32) -> Vec<Partial> {
         if f0 <= 0.0 {
             return Vec::new();
         }
         let Some(spectrum) = self.magnitude_spectrum(samples) else {
             return Vec::new();
         };
-        self.locate_partials(
-            &spectrum,
-            f0,
-            0.0,
-            1,
-            self.max_partials,
-            Some(max_flat_cents),
-        )
+        let flat_ratio = 2.0f32.powf(-FLAT_LIMIT_CENTS / 1200.0);
+        let mut found: Vec<Partial> = (1..=self.max_partials)
+            .filter_map(|n| {
+                let predicted = f32::from(n) * f0;
+                let (freq_hz, amplitude) =
+                    spectrum.peak_between(predicted * flat_ratio, predicted + 0.42 * f0)?;
+                Some(Partial {
+                    n,
+                    freq_hz,
+                    amplitude,
+                })
+            })
+            .collect();
+        drop_leakage(&mut found);
+        found
+    }
+
+    /// Sub-bin frequency of the strongest spectral peak within `max_cents` of
+    /// `hz`, or `None` if no peak lies in that band.
+    pub fn peak_near(&self, samples: &[f32], hz: f32, max_cents: f32) -> Option<f32> {
+        self.magnitude_spectrum(samples)?
+            .peak_within(hz, max_cents)
+            .map(|(freq_hz, _)| freq_hz)
+    }
+
+    /// Whether the window holds the odd partials of a note an octave below
+    /// `reading_hz` (issues #82 and #96).
+    ///
+    /// The note at `reading_hz` has no energy at `reading_hz / 2` or
+    /// `3 * reading_hz / 2`; a note an octave lower has its partials 1 and 3
+    /// there. Either one counts, since a weak fundamental can leave partial 3
+    /// as the only evidence. The peak must sit within [`ODD_PARTIAL_CENTS`] of
+    /// its place, reach [`ODD_PARTIAL_RATIO`] of the strongest partial and
+    /// stand [`ODD_PARTIAL_OVER_FLOOR`] times above the noise around it, so
+    /// room noise does not count.
+    pub fn has_octave_below(&self, samples: &[f32], reading_hz: f32) -> bool {
+        if reading_hz <= 0.0 {
+            return false;
+        }
+        let Some(spectrum) = self.magnitude_spectrum(samples) else {
+            return false;
+        };
+        let lower = reading_hz / 2.0;
+        let strongest = self
+            .locate_partials(&spectrum, lower, 0.0, 1, self.max_partials)
+            .iter()
+            .map(|p| p.amplitude)
+            .fold(0.0f32, f32::max);
+        // Wide enough to hold more noise than any one peak's main lobe.
+        let lobe_hz = 2.0 * self.sample_rate as f32 / samples.len() as f32;
+        let half_width = (lower / 2.0).max(3.0 * lobe_hz);
+        [1.0, 3.0].iter().any(|n| {
+            spectrum
+                .peak_within(n * lower, ODD_PARTIAL_CENTS)
+                .is_some_and(|(hz, amplitude)| {
+                    amplitude >= ODD_PARTIAL_RATIO * strongest
+                        && amplitude
+                            >= ODD_PARTIAL_OVER_FLOOR * spectrum.floor_around(hz, half_width)
+                })
+        })
     }
 
     /// Refine a coarse fundamental estimate to its sub-bin spectral peak.
@@ -252,7 +358,6 @@ impl PartialAnalyzer {
             coarse_b,
             BASS_MATCH_MIN_PARTIAL,
             BASS_MATCH_MAX_PARTIAL,
-            None,
         );
         if matched.len() < 2 {
             return None;
@@ -399,7 +504,6 @@ impl PartialAnalyzer {
         b: f32,
         lo_n: u16,
         hi_n: u16,
-        max_flat_cents: Option<f32>,
     ) -> Vec<Partial> {
         let MagnitudeSpectrum { mags, bin_hz, s1 } = spectrum;
         let bin_hz = *bin_hz;
@@ -420,16 +524,7 @@ impl PartialAnalyzer {
                 break;
             }
             let center = (predicted / bin_hz).round() as isize;
-            let mut low = (center - radius as isize).max(1) as usize;
-            let mut bounded_below = false;
-            if let Some(cents) = max_flat_cents {
-                let floor_hz = nf * f0 * 2f32.powf(-cents / 1200.0);
-                let floor_bin = (floor_hz / bin_hz).ceil() as usize;
-                if floor_bin > low {
-                    low = floor_bin;
-                    bounded_below = true;
-                }
-            }
+            let low = (center - radius as isize).max(1) as usize;
             let high = ((center + radius as isize) as usize).min(half.saturating_sub(2));
             if low >= high {
                 continue;
@@ -438,11 +533,6 @@ impl PartialAnalyzer {
             let peak_bin = (low..=high).max_by(|&a, &b| mags[a].total_cmp(&mags[b]));
             let Some(peak_bin) = peak_bin else { continue };
             if peak_bin == 0 || peak_bin + 1 >= half {
-                continue;
-            }
-            // Maximum on the raised lower edge, still rising below it: that's
-            // the skirt of a louder peak outside the band, not a partial.
-            if bounded_below && peak_bin == low && mags[peak_bin - 1] > mags[peak_bin] {
                 continue;
             }
 
@@ -456,17 +546,17 @@ impl PartialAnalyzer {
             });
         }
 
-        // Drop leakage/noise peaks (e.g. the band around an absent fundamental).
-        // No peak energy at all (silence) means there is nothing to report.
-        let max_amp = found.iter().map(|p| p.amplitude).fold(0.0f32, f32::max);
-        if max_amp <= 0.0 {
-            return Vec::new();
-        }
-        let floor = max_amp * PEAK_FLOOR_RATIO;
-        found.retain(|p| p.amplitude >= floor);
-
+        drop_leakage(&mut found);
         found
     }
+}
+
+/// Drop leakage/noise peaks (e.g. the band around an absent fundamental).
+/// No peak energy at all (silence) means there is nothing to report.
+fn drop_leakage(found: &mut Vec<Partial>) {
+    let max_amp = found.iter().map(|p| p.amplitude).fold(0.0f32, f32::max);
+    let floor = max_amp * PEAK_FLOOR_RATIO;
+    found.retain(|p| max_amp > 0.0 && p.amplitude >= floor);
 }
 
 /// Zero-pad length: next power of two ≥ `len`, giving a finer interpolation
@@ -734,7 +824,7 @@ mod tests {
             "fixture: the unbounded search does pick the louder note"
         );
 
-        let bounded = a.analyze_excluding_flat(&mix, cur, 50.0);
+        let bounded = a.analyze_excluding_flat(&mix, cur);
         assert!(bounded.iter().any(|p| p.n == 1));
         for p in &bounded {
             let off = cents(p.freq_hz, f32::from(p.n) * cur);
@@ -755,7 +845,7 @@ mod tests {
             SR,
         );
         let a = PartialAnalyzer::new(SR);
-        let bounded = a.analyze_excluding_flat(src.samples(), f0, 50.0);
+        let bounded = a.analyze_excluding_flat(src.samples(), f0);
         assert!(
             bounded.iter().all(|p| p.n <= 5),
             "no phantom partial: {bounded:?}"
