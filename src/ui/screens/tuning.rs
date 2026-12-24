@@ -11,7 +11,6 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 
-use crate::tuning::tuning_file::UnisonMethod;
 use crate::ui::components::animation::{LockAnimation, NeedleTrail};
 use crate::ui::components::instructions::TuningStep;
 use crate::ui::components::meter::MuteLevel;
@@ -295,15 +294,6 @@ pub struct TuningScreen {
     fix_verify: bool,
     /// The session's kind ("Worst Notes First"), first in the title.
     mode_label: Option<&'static str>,
-    /// How the other strings of a unison are tuned.
-    unison: UnisonMethod,
-    /// Last confident frequency of this string (Hz), kept across
-    /// [`Self::clear`] like `last_cents`.
-    last_freq: Option<f32>,
-    /// Unisons by needle: the first string's reading when its step was
-    /// confirmed, the other strings' target. `None` before that, or when it
-    /// was confirmed without a reading (the note's target is used then).
-    reference_freq: Option<f32>,
     /// Under the needle: what the note's last verification says to aim
     /// for (a compromise between two bass strings), with its date.
     advice: Option<Line<'static>>,
@@ -433,9 +423,6 @@ impl TuningScreen {
             fix_back: None,
             fix_verify: false,
             mode_label: None,
-            unison: UnisonMethod::default(),
-            last_freq: None,
-            reference_freq: None,
             advice: None,
             readings: Vec::new(),
         }
@@ -462,10 +449,8 @@ impl TuningScreen {
     }
 
     /// Each tuned step's last reading: what was tuned ("left string",
-    /// "right string, with the left" by ear) and its cents from the
-    /// note's target.
+    /// "right string, with the left") and its cents from the note's target.
     pub fn string_readings(&self) -> Vec<(String, f32)> {
-        let by_ear = self.unison == UnisonMethod::Ear;
         self.readings
             .iter()
             .map(|&(step, cents)| {
@@ -474,10 +459,8 @@ impl TuningScreen {
                     Some(step) => {
                         let name = step.title().trim_start_matches("Tune ").to_string();
                         let first = if self.string_count == 3 { "center" } else { "left" };
-                        if step.is_match() && by_ear {
+                        if step.is_match() {
                             format!("{name}, with the {first}")
-                        } else if step.is_match() {
-                            format!("{name} alone")
                         } else {
                             name
                         }
@@ -519,44 +502,10 @@ impl TuningScreen {
         self.target_freq
     }
 
-    /// How the other strings of a unison are tuned (`--unison`).
-    pub fn set_unison(&mut self, unison: UnisonMethod) {
-        self.unison = unison;
-    }
-
-    /// Whether this step matches a string to the first one's reading.
-    fn matches_reference(&self) -> bool {
-        self.unison == UnisonMethod::Needle && self.tuning_step.is_some_and(|s| s.is_match())
-    }
-
-    /// Unisons by needle: the first string's reading as cents from the
-    /// note's target, once taken.
-    pub fn reference_cents(&self) -> Option<f32> {
-        self.reference_freq
-            .map(|f| 1200.0 * (f / self.target_freq).log2())
-    }
-
-    /// The last confident reading as cents from the *note's* target (not
-    /// the first string's reading a matched string is tuned to): what a
+    /// The last confident reading as cents from the note's target: what a
     /// confirmed note saves.
     pub fn note_cents(&self) -> Option<f32> {
-        if self.matches_reference() && self.reference_freq.is_some() {
-            self.last_freq
-                .map(|f| 1200.0 * (f / self.target_freq).log2())
-        } else {
-            self.last_cents
-        }
-    }
-
-    /// A new string sounds (unisons by needle): forget the last one's
-    /// reading, so the needle, the lock and a confirm judge this one.
-    fn new_string(&mut self) {
-        if self.unison == UnisonMethod::Needle {
-            self.detected_freq = None;
-            self.cents_deviation = 0.0;
-            self.last_cents = None;
-            self.last_freq = None;
-        }
+        self.last_cents
     }
 
     /// Make this a pitch-raise note: the target waits for the start pitch
@@ -747,7 +696,6 @@ impl TuningScreen {
         self.detected_freq = Some(freq);
         self.cents_deviation = cents;
         self.last_cents = Some(cents);
-        self.last_freq = Some(freq);
     }
 
     /// A new strike heard while the note still sounds (the input level
@@ -842,13 +790,7 @@ impl TuningScreen {
         if let Some(step) = self.tuning_step {
             if let Some(next) = step.next() {
                 self.keep_reading();
-                // Unisons by needle: the first string's reading becomes
-                // the other strings' target.
-                if self.unison == UnisonMethod::Needle && step.is_reference() {
-                    self.reference_freq = self.last_freq;
-                }
                 self.tuning_step = Some(next);
-                self.new_string();
                 return true;
             }
         }
@@ -860,38 +802,15 @@ impl TuningScreen {
         if let Some(step) = &self.tuning_step {
             if let Some(prev) = step.prev() {
                 self.tuning_step = Some(prev);
-                self.new_string();
                 return true;
             }
         }
         false
     }
 
-    /// The target the needle shows: the note's, or, while a string is
-    /// matched to the first one by needle, that string's reading.
+    /// The target the needle shows: always the note's.
     pub fn target_freq(&self) -> f32 {
-        match self.reference_freq {
-            Some(reference) if self.matches_reference() => reference,
-            _ => self.target_freq,
-        }
-    }
-
-    /// One line above the meter while a string is matched by needle.
-    fn reference_line(&self) -> Option<String> {
-        if !self.matches_reference() {
-            return None;
-        }
-        let first = if self.string_count == 3 {
-            "center"
-        } else {
-            "left"
-        };
-        Some(match self.reference_cents() {
-            Some(c) => {
-                format!("Target: the {first} string's reading ({c:+.1} c from the note's target)")
-            }
-            None => format!("No reading of the {first} string: target is the note's"),
-        })
+        self.target_freq
     }
 }
 
@@ -1006,13 +925,11 @@ impl Widget for &TuningScreen {
         if let Some(instructions_area) = areas.instructions {
             if let Some(step) = self.tuning_step {
                 // Multi-string note (bichord or trichord)
-                let by_needle = self.unison == UnisonMethod::Needle;
                 let instructions = if self.shows_mute_level() {
                     // Don't show direction hints during muting
-                    Instructions::for_step(step, self.string_count).by_needle(by_needle)
+                    Instructions::for_step(step, self.string_count)
                 } else {
                     Instructions::for_step(step, self.string_count)
-                        .by_needle(by_needle)
                         .with_direction_hint(self.cents_deviation, self.tolerance)
                 };
                 instructions.render(instructions_area, buf);
@@ -1043,10 +960,7 @@ impl Widget for &TuningScreen {
                 )
             }
         });
-        if let Some(line) = fix_line
-            .or_else(|| self.raise_line())
-            .or_else(|| self.reference_line())
-        {
+        if let Some(line) = fix_line.or_else(|| self.raise_line()) {
             if meter_area.height > 1 {
                 Paragraph::new(line)
                     .style(Theme::accent())
@@ -1759,49 +1673,7 @@ mod tests {
     }
 
     #[test]
-    fn test_unisons_by_needle_match_the_first_strings_reading() {
-        let note = 196.0;
-        let mut screen = TuningScreen::new("G3", 0, 88, note, 3, 55);
-        screen.set_unison(UnisonMethod::Needle);
-        assert!(screen.next_step(), "mute -> center");
-        let center = moved(note, -1.0);
-        screen.update(center, cents_of(center, note));
-        assert!(screen.next_step(), "center -> left");
-        assert_eq!(screen.tuning_step(), Some(TuningStep::TuneLeft));
-        assert!(
-            (screen.target_freq() - center).abs() < 1e-4,
-            "left matches the center"
-        );
-        assert!((screen.detection_center() - center).abs() < 1e-4);
-        assert_eq!(
-            screen.last_confident_cents(),
-            None,
-            "the left string is judged afresh"
-        );
-        assert!((screen.reference_cents().unwrap() + 1.0).abs() < 0.01);
-        let left = moved(center, 0.4);
-        screen.update(left, cents_of(left, screen.target_freq()));
-        assert!((screen.last_confident_cents().unwrap() - 0.4).abs() < 0.01);
-        assert!(
-            (screen.note_cents().unwrap() + 0.6).abs() < 0.01,
-            "saved vs the note"
-        );
-        assert!(screen.next_step(), "left -> right");
-        assert!(
-            (screen.target_freq() - center).abs() < 1e-4,
-            "right matches the center too"
-        );
-        let line = screen.reference_line().unwrap();
-        assert!(line.contains("center string's reading (-1.0 c"), "{line}");
-        // Back to the center string: the note's target again.
-        assert!(screen.prev_step() && screen.prev_step());
-        assert_eq!(screen.tuning_step(), Some(TuningStep::TuneCenter));
-        assert!((screen.target_freq() - note).abs() < 1e-4);
-        assert_eq!(screen.reference_line(), None);
-    }
-
-    #[test]
-    fn test_unisons_by_ear_keep_the_notes_target() {
+    fn test_unisons_keep_the_notes_target() {
         let note = 196.0;
         let mut screen = TuningScreen::new("G3", 0, 88, note, 3, 55);
         screen.next_step();
@@ -1809,24 +1681,10 @@ mod tests {
         screen.update(center, cents_of(center, note));
         screen.next_step();
         assert!((screen.target_freq() - note).abs() < 1e-4);
-        assert_eq!(screen.reference_line(), None);
         assert!(
             screen.last_confident_cents().is_some(),
             "unchanged behaviour"
         );
-    }
-
-    #[test]
-    fn test_unison_by_needle_without_a_first_reading_uses_the_notes_target() {
-        let note = 207.0;
-        let mut screen = TuningScreen::new("G#3", 0, 88, note, 2, 56);
-        screen.set_unison(UnisonMethod::Needle);
-        screen.next_step(); // mute -> left
-        screen.next_step(); // left (no reading) -> right
-        assert_eq!(screen.tuning_step(), Some(TuningStep::TuneBichordRight));
-        assert!((screen.target_freq() - note).abs() < 1e-4);
-        let line = screen.reference_line().unwrap();
-        assert!(line.contains("No reading of the left string"), "{line}");
     }
 
     #[test]

@@ -93,41 +93,12 @@ impl TuningStep {
         }
     }
 
-    /// The step that tunes the first string to the note's target: its
-    /// reading is the other strings' target when unisons go by needle.
-    pub fn is_reference(&self) -> bool {
-        matches!(self, Self::TuneBichord | Self::TuneCenter)
-    }
-
     /// A step that matches a string to the first one.
     pub fn is_match(&self) -> bool {
         matches!(
             self,
             Self::TuneBichordRight | Self::TuneLeft | Self::TuneRight
         )
-    }
-
-    /// The step title when unisons go by needle (`--unison needle`).
-    pub fn title_by_needle(&self) -> &'static str {
-        match self {
-            Self::TuneBichordRight => "Right string alone: match the left",
-            Self::TuneLeft => "Left string alone: match the center",
-            Self::TuneRight => "Right string alone: match the center",
-            _ => self.title(),
-        }
-    }
-
-    /// The instruction when unisons go by needle: every string sounds
-    /// alone, and the first one's reading is the others' target.
-    pub fn instruction_by_needle(&self) -> &'static str {
-        match self {
-            Self::TuneBichord => "Tune the left string to the target pitch using the meter. Its reading becomes the right string's target.",
-            Self::TuneBichordRight => "Mute the left string: only the right one sounds. Bring the needle to 0: the target is now the left string's pitch.",
-            Self::TuneCenter => "Tune the center string to the target pitch using the meter. Its reading becomes the left and right strings' target.",
-            Self::TuneLeft => "Mute the center and right strings: only the left one sounds. Bring the needle to 0: the target is now the center string's pitch.",
-            Self::TuneRight => "Mute the center and left strings: only the right one sounds. Bring the needle to 0: the target is now the center string's pitch.",
-            _ => self.instruction(),
-        }
     }
 
     /// Get the next step.
@@ -161,8 +132,6 @@ impl TuningStep {
 pub struct Instructions {
     step: Option<TuningStep>,
     direction_hint: Option<String>,
-    /// Unisons by needle: the steps' needle wording.
-    by_needle: bool,
 }
 
 impl Instructions {
@@ -171,14 +140,7 @@ impl Instructions {
         Self {
             step: Some(step),
             direction_hint: None,
-            by_needle: false,
         }
-    }
-
-    /// Word the steps for unisons by needle (`--unison needle`).
-    pub fn by_needle(mut self, by_needle: bool) -> Self {
-        self.by_needle = by_needle;
-        self
     }
 
     /// Create instructions for a monochord note (1 string, no steps).
@@ -186,7 +148,6 @@ impl Instructions {
         Self {
             step: None,
             direction_hint: None,
-            by_needle: false,
         }
     }
 
@@ -228,11 +189,7 @@ impl Widget for Instructions {
                 "Step {} of {}: {}",
                 step.number(),
                 step.total_steps(),
-                if self.by_needle {
-                    step.title_by_needle()
-                } else {
-                    step.title()
-                }
+                step.title()
             );
             let step_style = Theme::accent();
             buf.set_string(inner.x + 1, y, &step_text, step_style);
@@ -240,11 +197,7 @@ impl Widget for Instructions {
 
             // Instruction text
             if y < inner.y + inner.height {
-                let instruction = if self.by_needle {
-                    step.instruction_by_needle()
-                } else {
-                    step.instruction()
-                };
+                let instruction = step.instruction();
                 let available_width = inner.width.saturating_sub(2) as usize;
 
                 // Word wrap

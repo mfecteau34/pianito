@@ -16,7 +16,7 @@ use crate::tuning::session::{Session, TuningMode};
 use crate::tuning::stretch::{StretchCurve, StretchMode};
 use crate::tuning::temperament::Temperament;
 use crate::tuning::tuning_file::{
-    ProfileRef, SettingOverrides, TuningFile, TuningFileStore, TuningSettings, UnisonMethod,
+    ProfileRef, SettingOverrides, TuningFile, TuningFileStore, TuningSettings,
 };
 use crate::tuning::verification::{Phase, Report, Verification};
 use crate::tuning::Stringing;
@@ -139,8 +139,6 @@ pub struct App {
     /// target (0: every note).
     touch_up: f32,
     stringing: Stringing,
-    /// How the other strings of a unison are tuned (`--unison`).
-    unison: UnisonMethod,
     /// Verify each note after tuning it (`--verify`).
     verify: bool,
     /// Keep the verification takes as WAV files (`--keep-recordings`).
@@ -314,7 +312,6 @@ impl App {
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
-            unison: UnisonMethod::default(),
             verify: false,
             keep_recordings: false,
             recorder: Recorder::new(),
@@ -417,7 +414,6 @@ impl App {
         app.raise_wait_days = config.raise_wait_days;
         app.touch_up = config.touch_up;
         app.stringing = config.stringing;
-        app.unison = config.unison;
         app.beep_enabled = config.beep;
         app.verify = config.verify;
         app.keep_recordings = config.keep_recordings;
@@ -848,7 +844,6 @@ impl App {
             raise_wait_days: settings.raise_wait_days,
             touch_up: settings.touch_up,
             stringing: settings.stringing,
-            unison: settings.unison,
             target_curve_path: active_curve.map(|c| std::path::PathBuf::from(&c.source)),
             target_curve,
             profile_path: settings
@@ -2666,7 +2661,6 @@ impl App {
         tuning.set_tolerance(self.tolerance);
         tuning.set_fix(current.note_index + 1);
         tuning.set_mode_label(self.title_label(flow.session().mode));
-        tuning.set_unison(self.unison);
         self.tuning = Some(tuning);
         self.show_stored_advice();
         self.out_of_tolerance_confirmed = false;
@@ -3582,7 +3576,6 @@ impl App {
             );
             tuning.set_completed_notes(current.completed_chromatic_indices);
             tuning.set_tolerance(self.tolerance);
-            tuning.set_unison(self.unison);
             if let Some(flow) = &self.flow {
                 tuning.set_mode_label(self.title_label(flow.session().mode));
             }
@@ -3933,7 +3926,6 @@ impl App {
             let next = if forward { v + 0.5 } else { v - 0.5 };
             next.clamp(*range.start(), *range.end())
         };
-        let now = Instant::now();
         match self.settings.selected() {
             "Tolerance" => {
                 self.tolerance = step(self.tolerance, crate::config::TOLERANCE_RANGE);
@@ -3944,19 +3936,6 @@ impl App {
             "Touch-up threshold" => {
                 self.touch_up = step(self.touch_up, crate::tuning::tuning_file::TOUCH_UP_RANGE);
             }
-            "Unisons" => {
-                self.unison = match self.unison {
-                    UnisonMethod::Ear => UnisonMethod::Needle,
-                    UnisonMethod::Needle => UnisonMethod::Ear,
-                };
-                self.status.upsert(
-                    StatusId::ResumeWarning,
-                    format!("Unisons {}: from the next note", self.unison.label()),
-                    Severity::Info,
-                    Some(Duration::from_secs(6)),
-                    now,
-                );
-            }
             "Verify note" => self.verify = !self.verify,
             "Keep recordings" => self.keep_recordings = !self.keep_recordings,
             "Lock beep" => self.beep_enabled = !self.beep_enabled,
@@ -3966,7 +3945,6 @@ impl App {
             let s = &mut file.settings;
             s.tolerance = self.tolerance;
             s.touch_up = self.touch_up;
-            s.unison = self.unison;
             s.verify = self.verify;
             s.keep_recordings = self.keep_recordings;
             s.beep = self.beep_enabled;
@@ -4431,15 +4409,6 @@ impl App {
             ),
             ("Strings", "--strings", self.stringing.describe()),
             (
-                "Unisons",
-                "--unison",
-                match self.unison {
-                    UnisonMethod::Ear => "by ear: with the first string, until the beats stop",
-                    UnisonMethod::Needle => "by needle: each string alone, to the first's reading",
-                }
-                .to_string(),
-            ),
-            (
                 "Verify note",
                 "--verify",
                 if self.verify {
@@ -4584,7 +4553,6 @@ mod tests {
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
-            unison: Default::default(),
             target_curve_path: None,
             target_curve: None,
             profile_path: None,
@@ -5531,54 +5499,6 @@ mod tests {
     }
 
     #[test]
-    fn test_unison_by_needle_saves_the_note_against_its_target() {
-        let mut app = App::new();
-        app.stringing = Stringing::parse("C2,G3").unwrap();
-        app.unison = UnisonMethod::Needle;
-        app.mode_select.select(SelectedMode::ConcertPitch);
-        app.start_session();
-        while app
-            .flow
-            .as_ref()
-            .unwrap()
-            .current_note()
-            .unwrap()
-            .display_name
-            != "G3"
-        {
-            app.skip_note();
-        }
-        let note = app.current_target_freq().unwrap();
-        let at = |c: f32| note * 2f32.powf(c / 1200.0);
-        app.confirm_note(); // mute -> center
-        app.update_pitch(at(-1.0), 0.9);
-        app.confirm_note(); // center -> left: target = the center's reading
-        let left_target = app.current_target_freq().unwrap();
-        assert!((1200.0 * (left_target / note).log2() + 1.0).abs() < 0.05);
-        app.update_pitch(at(-0.8), 0.9);
-        let cents = app.tuning.as_ref().unwrap().cents();
-        assert!((cents - 0.2).abs() < 0.05, "needle vs the center: {cents}");
-        app.confirm_note(); // left -> right
-        app.update_pitch(at(-1.2), 0.9);
-        let before = app.flow.as_ref().unwrap().session().completed_notes.len();
-        app.confirm_note(); // the note is saved
-        let session = app.flow.as_ref().unwrap().session();
-        assert_eq!(session.completed_notes.len(), before + 1);
-        let saved = session.completed_notes.last().unwrap();
-        assert_eq!(saved.note, "G3");
-        assert!(
-            (saved.final_cents + 1.2).abs() < 0.05,
-            "vs the note's target: {}",
-            saved.final_cents
-        );
-
-        let rows = app.settings_rows();
-        let (_, source, value) = rows.iter().find(|r| r.0 == "Unisons").unwrap();
-        assert_eq!(*source, "--unison");
-        assert!(value.starts_with("by needle"), "{value}");
-    }
-
-    #[test]
     fn test_tuning_steps_follow_the_pianos_stringing() {
         let mut app = App::new();
         app.stringing = Stringing::parse("C2,G3").unwrap();
@@ -5851,7 +5771,6 @@ mod tests {
             raise_wait_days: 21,
             touch_up: 3.0,
             stringing: Default::default(),
-            unison: Default::default(),
             stretch: StretchMode::Register,
             beep: false,
             verify: false,
@@ -7241,7 +7160,6 @@ mod tuning_file_tests {
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
-            unison: Default::default(),
             stretch: StretchMode::Railsback,
             beep: false,
             verify: false,
@@ -7302,8 +7220,8 @@ mod tuning_file_tests {
         assert_eq!(app.state(), AppState::Tuning);
         let a4 = app.configured_a4;
         app.handle_key_event(key(KeyCode::Char('o')));
-        // Tolerance, Touch-up, Unisons, Verify note.
-        for _ in 0..3 {
+        // Tolerance, Touch-up, Verify note.
+        for _ in 0..2 {
             app.handle_key_event(key(KeyCode::Down));
         }
         assert_eq!(app.settings.selected(), "Verify note");
@@ -7312,7 +7230,6 @@ mod tuning_file_tests {
         app.handle_key_event(key(KeyCode::Right));
         assert!(app.verify);
         assert!(app.settings.is_open(), "the overlay stays open");
-        app.handle_key_event(key(KeyCode::Up));
         app.handle_key_event(key(KeyCode::Up));
         app.handle_key_event(key(KeyCode::Up));
         let tolerance = app.tolerance;

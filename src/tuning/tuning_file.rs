@@ -58,28 +58,6 @@ fn default_raise_wait_days() -> u32 {
     DEFAULT_RAISE_WAIT_DAYS
 }
 
-/// How the other strings of a 2- or 3-string note are tuned once the first
-/// one is on target (`--unison`). Doc comments double as `--help` text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum UnisonMethod {
-    /// By ear: each string, sounding with the first, until the beats stop
-    #[default]
-    Ear,
-    /// By needle: each string alone, to the first string's reading
-    Needle,
-}
-
-impl UnisonMethod {
-    /// Short label for the Options screens.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ear => "by ear",
-            Self::Needle => "by needle",
-        }
-    }
-}
-
 /// A copy of a `--target-curve` file, so the tuning file keeps working when
 /// the original is moved, edited or deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,9 +151,6 @@ pub struct TuningSettings {
     /// How many strings each note has (where 2 and 3 strings start).
     #[serde(default)]
     pub stringing: Stringing,
-    /// How the other strings of a unison are tuned.
-    #[serde(default)]
-    pub unison: UnisonMethod,
     /// Stretch mode.
     pub stretch: StretchMode,
     /// Lock beep.
@@ -290,8 +265,6 @@ pub struct SettingOverrides {
     pub touch_up: Option<f32>,
     /// `--strings`.
     pub stringing: Option<Stringing>,
-    /// `--unison`.
-    pub unison: Option<UnisonMethod>,
     /// `--stretch`.
     pub stretch: Option<StretchMode>,
     /// `--beep` (`Some(true)`) / `--no-beep` (`Some(false)`).
@@ -341,9 +314,6 @@ impl SettingOverrides {
         }
         if self.stringing.is_some() {
             names.push("--strings");
-        }
-        if self.unison.is_some() {
-            names.push("--unison");
         }
         if self.stretch.is_some() {
             names.push("--stretch");
@@ -404,7 +374,6 @@ impl SettingOverrides {
         set!(raise_wait_days, "--raise-wait");
         set!(touch_up, "--touch-up");
         set!(stringing, "--strings");
-        set!(unison, "--unison");
         set!(stretch, "--stretch");
         set!(beep, "--beep");
         set!(verify, "--verify");
@@ -553,7 +522,6 @@ mod tests {
             raise_wait_days: crate::tuning::tuning_file::DEFAULT_RAISE_WAIT_DAYS,
             touch_up: crate::tuning::tuning_file::DEFAULT_TOUCH_UP_CENTS,
             stringing: Default::default(),
-            unison: Default::default(),
             stretch: StretchMode::Railsback,
             beep: false,
             verify: false,
@@ -711,15 +679,16 @@ mod tests {
     }
 
     #[test]
-    fn test_old_settings_load_with_unisons_by_ear() {
+    fn test_settings_with_the_old_unison_field_still_load() {
+        // Unisons by needle were removed on 24 Dec. 2026: files saved
+        // before keep a "unison" field, which is ignored.
         let mut value = serde_json::to_value(settings()).unwrap();
-        value.as_object_mut().unwrap().remove("unison");
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("unison".into(), serde_json::json!("needle"));
         let loaded: TuningSettings = serde_json::from_value(value).unwrap();
-        assert_eq!(loaded.unison, UnisonMethod::Ear);
-        let mut needle = settings();
-        needle.unison = UnisonMethod::Needle;
-        let json = serde_json::to_string(&needle).unwrap();
-        assert!(json.contains("\"unison\":\"needle\""), "{json}");
+        assert_eq!(loaded, settings());
     }
 
     #[test]

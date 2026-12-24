@@ -37,10 +37,9 @@ pub struct SettingsOverlay {
 /// The options that can still change during a session, in the overlay's
 /// order: they don't touch the targets or how the session unfolds. The
 /// others are locked until the menu.
-pub const SESSION_EDITABLE: [&str; 6] = [
+pub const SESSION_EDITABLE: [&str; 5] = [
     "Tolerance",
     "Touch-up threshold",
-    "Unisons",
     "Verify note",
     "Keep recordings",
     "Lock beep",
