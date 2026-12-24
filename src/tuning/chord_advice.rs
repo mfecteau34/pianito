@@ -51,7 +51,7 @@ pub struct KeptPair {
 impl KeptPair {
     /// In the fit: not an octave.
     pub fn is_fitted(&self) -> bool {
-        self.semitones % 12 != 0
+        !self.semitones.is_multiple_of(12)
     }
 }
 

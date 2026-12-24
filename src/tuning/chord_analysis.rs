@@ -134,7 +134,7 @@ impl Pair {
 
     /// Octaves and unisons: not in the fit.
     pub fn is_octave(&self) -> bool {
-        self.semitones % 12 == 0
+        self.semitones.is_multiple_of(12)
     }
 }
 

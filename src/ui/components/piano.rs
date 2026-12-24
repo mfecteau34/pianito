@@ -429,7 +429,7 @@ impl Piano {
             Some((start, name, len))
         });
         for &(key, col) in &columns {
-            if (self.start_midi as usize + key) % 12 != 0 {
+            if !(self.start_midi as usize + key).is_multiple_of(12) {
                 continue;
             }
             let name = self.key_name(key);
