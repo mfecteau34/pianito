@@ -1,4 +1,4 @@
-# Notes for upstream: what this fork adds
+# pianito: an unofficial fork for an upright tuned by an amateur
 
 This is an unofficial fork of [4esv/pianito](https://github.com/4esv/pianito)
 (MIT, copyright Axel Stevens). It was developed and field-tested on one
@@ -13,6 +13,17 @@ next recordings will be better.
 
 Nothing here is meant as a finished pull request. These notes are meant to
 make it easy to see what exists and pick whatever is useful.
+
+- **Using pianito**: installation, keys and options are in the original
+  [README](../README.md), kept up to date with this fork's changes. To
+  install this fork from source:
+  `cargo install --git https://github.com/mfecteau34/pianito --branch feat/verify-note --locked`
+- **Recordings**: a full Check Piano of this upright (every string of all 88
+  keys, alone and as a unison), reconstituted from the kept takes, is attached
+  to the [v0.5.0-fork release](https://github.com/mfecteau34/pianito/releases/tag/v0.5.0-fork).
+- **For upstream**: this page is `.github/README.md`, which GitHub shows
+  instead of the root README. Leave it out when merging this branch, or the
+  upstream home page would show it too.
 
 ## Where it stands
 
@@ -232,7 +243,6 @@ names and messages: they were written for the fork owner's own use.
 
 - Single piano: thresholds in Verify note (bass compromise, treble timing)
   were tuned on one upright.
-- `Cargo.toml` still points `repository` and `homepage` upstream, and keeps
-  the unused `dasp` dependency.
+- `Cargo.toml` keeps the unused `dasp` dependency, as upstream does.
 - Some commit messages in December don't follow the conventional-commit
   prefix used upstream.
